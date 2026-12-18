@@ -42,17 +42,19 @@ HTML = """<!doctype html>
   </div>
 <script>
 const img = document.getElementById('screen');
-let sx = 0, sy = 0;
+let sx = 0, sy = 0, st = 0;
 async function send(cmd) {
   await fetch('/cmd?c=' + encodeURIComponent(cmd));
   img.src = '/frame.png?t=' + Date.now();
 }
-img.addEventListener('pointerdown', e => { sx = e.offsetX; sy = e.offsetY; });
+img.addEventListener('pointerdown', e => { sx = e.offsetX; sy = e.offsetY; st = Date.now(); });
 img.addEventListener('pointerup', e => {
   const dx = e.offsetX - sx, dy = e.offsetY - sy;
   const scaleX = 1236 / img.clientWidth, scaleY = 1648 / img.clientHeight;
   if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.4) {
     send((dx < 0 ? 'SWIPE_LEFT ' : 'SWIPE_RIGHT ') + Math.round(sy * scaleY));
+  } else if (Date.now() - st >= 550) {
+    send('LONG ' + Math.round(e.offsetX * scaleX) + ' ' + Math.round(e.offsetY * scaleY));
   } else {
     send('TAP ' + Math.round(e.offsetX * scaleX) + ' ' + Math.round(e.offsetY * scaleY));
   }

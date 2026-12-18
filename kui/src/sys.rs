@@ -44,9 +44,19 @@ pub struct Book {
     pub series: Option<String>,
     pub series_index: Option<String>,
     pub recent_rank: usize, // lower = more recent; usize::MAX if unopened
+    /// KOReader's "complete" status (set by KOReader at the end, or by Mark as finished)
+    pub finished: bool,
+    /// The date KOReader last changed the book's status, "YYYY-MM-DD"
+    pub status_date: Option<String>,
+    /// KOReader's partial MD5, which keys the book in statistics.sqlite3
+    pub md5: Option<String>,
 }
 
 impl Book {
+    pub fn is_finished(&self) -> bool {
+        self.finished || self.progress_pct.map_or(false, |p| p >= 100)
+    }
+
     pub fn series_label(&self) -> Option<String> {
         match (&self.series, &self.series_index) {
             (Some(s), Some(i)) => Some(format!("{s} #{i}")),
@@ -411,20 +421,49 @@ fn sdr_meta_path(book_path: &Path) -> Option<PathBuf> {
     Some(parent.join(format!("{stem}.sdr")).join(format!("metadata.{ext}.lua")))
 }
 
-/// Read KOReader's .sdr/metadata.<ext>.lua for percent_finished (0..100).
-fn read_book_progress(book_path: &Path) -> Option<u8> {
-    let text = fs::read_to_string(sdr_meta_path(book_path)?).ok()?;
+#[derive(Default)]
+struct Sidecar {
+    progress_pct: Option<u8>,
+    status: Option<String>,
+    status_date: Option<String>,
+    md5: Option<String>,
+}
+
+/// Value of a top-level or nested `["key"] = value,` line, unquoted.
+fn lua_field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let pat = format!("[\"{key}\"] = ");
+    let rest = &line[line.find(&pat)? + pat.len()..];
+    Some(rest.trim_end().trim_end_matches(',').trim_matches('"'))
+}
+
+/// Progress, status and checksum from KOReader's .sdr/metadata.<ext>.lua.
+fn read_sidecar(book_path: &Path) -> Sidecar {
+    let mut sc = Sidecar::default();
+    let Some(text) = sdr_meta_path(book_path).and_then(|p| fs::read_to_string(p).ok()) else {
+        return sc;
+    };
+    let mut in_summary = false;
     for line in text.lines() {
-        if let Some(pos) = line.find("[\"percent_finished\"] = ") {
-            let rest = &line[pos + 23..];
-            let num_str = rest.split(',').next()?.trim();
-            if let Ok(frac) = num_str.parse::<f32>() {
-                let pct = (frac * 100.0).round().clamp(0.0, 100.0) as u8;
-                return Some(pct);
+        let t = line.trim_start();
+        if t.starts_with("[\"summary\"] = {") {
+            in_summary = true;
+        } else if in_summary && t.starts_with('}') {
+            in_summary = false;
+        } else if let Some(v) = lua_field(line, "percent_finished") {
+            if let Ok(frac) = v.parse::<f32>() {
+                sc.progress_pct = Some((frac * 100.0).round().clamp(0.0, 100.0) as u8);
+            }
+        } else if let Some(v) = lua_field(line, "partial_md5_checksum") {
+            sc.md5 = Some(v.to_string());
+        } else if in_summary {
+            if let Some(v) = lua_field(line, "status") {
+                sc.status = Some(v.to_string());
+            } else if let Some(v) = lua_field(line, "modified") {
+                sc.status_date = Some(v.to_string());
             }
         }
     }
-    None
+    sc
 }
 
 /// Parse KOReader history.lua into a map of file path -> recency rank (0 = most recent).
@@ -462,7 +501,7 @@ fn parse_book(path: PathBuf, history: &HashMap<PathBuf, usize>) -> Option<Book> 
     } else {
         ("Library".to_string(), stem.replace('_', " "))
     };
-    let progress_pct = read_book_progress(&path);
+    let sc = read_sidecar(&path);
     let meta = covers::load_epub_meta(&path);
     let recent_rank = history.get(&path).copied().unwrap_or(usize::MAX);
     Some(Book {
@@ -470,10 +509,13 @@ fn parse_book(path: PathBuf, history: &HashMap<PathBuf, usize>) -> Option<Book> 
         author,
         ext,
         path,
-        progress_pct,
+        progress_pct: sc.progress_pct,
         series: meta.series,
         series_index: meta.series_index,
         recent_rank,
+        finished: sc.status.as_deref() == Some("complete"),
+        status_date: sc.status_date,
+        md5: sc.md5,
     })
 }
 
@@ -545,6 +587,90 @@ pub fn get_powerd_state() -> String {
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_else(|| "active".to_string())
+}
+
+/// Set KOReader's status for a book to "complete" or back to "reading", the same field
+/// KOReader's own "Mark as finished" writes. Creates a minimal sidecar if there is none.
+pub fn set_finished(book: &Book, finished: bool) -> std::io::Result<()> {
+    let Some(meta) = sdr_meta_path(&book.path) else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "no sidecar path"));
+    };
+    let status = if finished { "complete" } else { "reading" };
+    let today = Command::new("date")
+        .arg("+%Y-%m-%d")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let text = fs::read_to_string(&meta).unwrap_or_default();
+    let new_text = with_status(&text, status, &today, &book.path.display().to_string());
+    if let Some(dir) = meta.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = meta.with_extension("lua.kui-tmp");
+    fs::write(&tmp, new_text)?;
+    fs::rename(&tmp, &meta)
+}
+
+/// A sidecar's text with its summary status and date set, keeping every other line.
+fn with_status(text: &str, status: &str, today: &str, label: &str) -> String {
+    let status_line = format!("        [\"status\"] = \"{status}\",");
+    let date_line = format!("        [\"modified\"] = \"{today}\",");
+    let mut out: Vec<String> = Vec::new();
+    let mut in_summary = false;
+    let mut found = false;
+    for line in text.lines() {
+        if line.starts_with("    [\"summary\"] = {") {
+            in_summary = true;
+            found = true;
+            out.push(line.to_string());
+            out.push(date_line.clone());
+            out.push(status_line.clone());
+            continue;
+        }
+        if in_summary {
+            if line.starts_with("    }") {
+                in_summary = false;
+            } else if line.contains("[\"status\"] = ") || line.contains("[\"modified\"] = ") {
+                continue;
+            }
+        }
+        out.push(line.to_string());
+    }
+    if !found {
+        let block = ["    [\"summary\"] = {".to_string(), date_line, status_line, "    },".to_string()];
+        match out.iter().rposition(|l| l.trim() == "}") {
+            Some(close) => {
+                for (i, l) in block.into_iter().enumerate() {
+                    out.insert(close + i, l);
+                }
+            }
+            None => {
+                out = vec![format!("-- {label}"), "return {".to_string()];
+                out.extend(block);
+                out.push("}".to_string());
+            }
+        }
+    }
+    out.join("\n") + "\n"
+}
+
+/// Where Remove from library puts books: outside the shelf KUI scans, nothing deleted.
+pub const REMOVED_DIR: &str = "/mnt/us/documents/Removed";
+
+/// Move a book and its KOReader sidecar out of the library into REMOVED_DIR.
+pub fn remove_book(book: &Book) -> std::io::Result<()> {
+    let dir = Path::new(REMOVED_DIR);
+    fs::create_dir_all(dir)?;
+    let name = book.path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+    fs::rename(&book.path, dir.join(name))?;
+    if let Some(sdr) = sdr_meta_path(&book.path).and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+        if sdr.is_dir() {
+            if let Some(sdr_name) = sdr.file_name() {
+                let _ = fs::rename(&sdr, dir.join(sdr_name));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Launch KOReader directly via ./reader.lua (skips koreader.sh's 20s pillow LIPC timeouts
@@ -694,7 +820,12 @@ pub struct Prefs {
     pub sort: SortMode,
     pub sleep_wallpapers: bool,
     pub text_size: TextSize,
+    /// Books to finish this year, shown as the ring on the Reading sheet
+    pub yearly_goal: u32,
 }
+
+/// Goals the Reading sheet's ring steps through on tap
+pub const GOAL_STEPS: [u32; 6] = [6, 12, 24, 36, 52, 100];
 
 impl Default for Prefs {
     fn default() -> Self {
@@ -703,6 +834,7 @@ impl Default for Prefs {
             sort: SortMode::Recent,
             sleep_wallpapers: false,
             text_size: TextSize::Large,
+            yearly_goal: 12,
         }
     }
 }
@@ -728,6 +860,7 @@ pub fn load_prefs() -> Prefs {
             ("size", "standard") => p.text_size = TextSize::Standard,
             ("size", "large") => p.text_size = TextSize::Large,
             ("size", "xl") => p.text_size = TextSize::ExtraLarge,
+            ("goal", g) => p.yearly_goal = g.parse().unwrap_or(p.yearly_goal).max(1),
             _ => {}
         }
     }
@@ -748,7 +881,10 @@ pub fn save_prefs(p: &Prefs) {
         TextSize::Large => "large",
         TextSize::ExtraLarge => "xl",
     };
-    let body = format!("view={view_s}\nsort={sort_s}\nsleep={sleep_s}\nsize={size_s}\n");
+    let body = format!(
+        "view={view_s}\nsort={sort_s}\nsleep={sleep_s}\nsize={size_s}\ngoal={}\n",
+        p.yearly_goal
+    );
     let tmp = Path::new("/mnt/us/apps/kui/prefs.txt.tmp");
     if fs::write(tmp, body).is_ok() {
         let _ = fs::rename(tmp, PREFS_PATH);
@@ -790,7 +926,22 @@ pub fn pick_random_wallpaper(counter: usize) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::lua_string;
+    use super::{lua_string, with_status};
+
+    #[test]
+    fn with_status_rewrites_only_the_summary() {
+        let before = "-- x\nreturn {\n    [\"percent_finished\"] = 0.5,\n    [\"summary\"] = {\n        [\"modified\"] = \"2026-09-18\",\n        [\"note\"] = \"keep\",\n        [\"status\"] = \"reading\",\n    },\n}\n";
+        let after = with_status(before, "complete", "2026-12-19", "x");
+        assert_eq!(
+            after,
+            "-- x\nreturn {\n    [\"percent_finished\"] = 0.5,\n    [\"summary\"] = {\n        [\"modified\"] = \"2026-12-19\",\n        [\"status\"] = \"complete\",\n        [\"note\"] = \"keep\",\n    },\n}\n"
+        );
+        // No summary table yet: one is added before the closing brace
+        let added = with_status("return {\n    [\"a\"] = 1,\n}\n", "complete", "2026-12-19", "x");
+        assert!(added.ends_with("    [\"status\"] = \"complete\",\n    },\n}\n"));
+        // No sidecar at all
+        assert!(with_status("", "complete", "2026-12-19", "b.epub").starts_with("-- b.epub\nreturn {\n"));
+    }
 
     #[test]
     fn lua_string_handles_koreader_escapes() {

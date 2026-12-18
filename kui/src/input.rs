@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::io::AsRawFd;
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
 
 const EV_SYN: u16 = 0x00;
 const EV_KEY: u16 = 0x01;
@@ -15,6 +16,8 @@ const ABS_Y: u16 = 0x01;
 const ABS_MT_POSITION_X: u16 = 0x35;
 const ABS_MT_POSITION_Y: u16 = 0x36;
 const ABS_MT_TRACKING_ID: u16 = 0x39;
+
+const LONG_PRESS: Duration = Duration::from_millis(550);
 
 const EVIOCGABS_MT_X: libc::Ioctl = 0x8018_4575u32 as libc::Ioctl;
 const EVIOCGABS_MT_Y: libc::Ioctl = 0x8018_4576u32 as libc::Ioctl;
@@ -36,6 +39,7 @@ struct InputAbsInfo {
 #[derive(Debug, Clone, Copy)]
 pub enum TouchEvent {
     Tap { x: i32, y: i32 },
+    LongPress { x: i32, y: i32 },
     SwipeLeft { y: i32 },
     SwipeRight { y: i32 },
     Sleep,
@@ -55,6 +59,7 @@ pub struct TouchInput {
     start_x: i32,
     start_y: i32,
     has_start: bool,
+    down_at: Instant,
     cur_x: i32,
     cur_y: i32,
     down: bool,
@@ -90,6 +95,7 @@ impl TouchInput {
             start_x: 0,
             start_y: 0,
             has_start: false,
+            down_at: Instant::now(),
             cur_x: 0,
             cur_y: 0,
             down: false,
@@ -311,6 +317,7 @@ impl TouchInput {
                         self.start_x = self.cur_x;
                         self.start_y = self.cur_y;
                         self.has_start = true;
+                        self.down_at = Instant::now();
                     }
                     if self.released {
                         self.released = false;
@@ -324,6 +331,13 @@ impl TouchInput {
                             } else {
                                 return Ok(TouchEvent::SwipeRight { y: mid_y });
                             }
+                        }
+                        // A still finger held past the threshold opens a book's details
+                        if dx.abs() < 40 && dy.abs() < 40 && self.down_at.elapsed() >= LONG_PRESS {
+                            return Ok(TouchEvent::LongPress {
+                                x: self.cur_x,
+                                y: self.cur_y,
+                            });
                         }
                         return Ok(TouchEvent::Tap {
                             x: self.cur_x,

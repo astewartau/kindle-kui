@@ -351,3 +351,102 @@ pub fn load_cover(book_path: &Path, w: u32, h: u32) -> Option<CoverImage> {
         pixels: dithered,
     })
 }
+
+#[derive(Clone, Debug, Default)]
+pub struct BookDetails {
+    pub description: Option<String>,
+    pub words: Option<u32>,
+}
+
+fn details_cache_path(book_path: &Path) -> PathBuf {
+    let key = fnv1a_hex(&book_path.to_string_lossy());
+    Path::new(CACHE_DIR).join(format!("{key}.details"))
+}
+
+/// Text content of an HTML fragment: tags dropped, common entities decoded, whitespace collapsed.
+fn html_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() / 2);
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' if in_tag => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    let out = xml_unescape(&out).replace("&nbsp;", " ").replace("&#160;", " ").replace("&rsquo;", "\u{2019}");
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Blurb from the OPF's dc:description and a word count over the book's XHTML.
+/// Counting reads the whole EPUB once; the result is cached beside the covers.
+pub fn load_book_details(book_path: &Path) -> BookDetails {
+    let cpath = details_cache_path(book_path);
+    if let Ok(text) = fs::read_to_string(&cpath) {
+        let (words, desc) = text.split_once('\n').unwrap_or((text.as_str(), ""));
+        return BookDetails {
+            words: words.trim().parse().ok(),
+            description: Some(desc.trim().to_string()).filter(|d| !d.is_empty()),
+        };
+    }
+
+    let mut details = BookDetails::default();
+    let is_epub = book_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map_or(false, |e| e.eq_ignore_ascii_case("epub"));
+    if !is_epub {
+        return details;
+    }
+    let Ok(file) = File::open(book_path) else { return details };
+    let Ok(mut zip) = ZipArchive::new(file) else { return details };
+
+    if let Some(opf) = find_opf_path(&mut zip) {
+        if let Ok(mut f) = zip.by_name(&opf) {
+            let mut xml = String::new();
+            let _ = f.read_to_string(&mut xml);
+            if let Some(open) = xml.find("<dc:description") {
+                let rest = &xml[open..];
+                if let (Some(gt), Some(close)) = (rest.find('>'), rest.find("</dc:description>")) {
+                    if gt < close {
+                        // Descriptions are often escaped HTML: unescape first, then strip the tags
+                        let text = html_text(&xml_unescape(&rest[gt + 1..close]));
+                        details.description = Some(text).filter(|t| !t.is_empty());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut words: u32 = 0;
+    for i in 0..zip.len() {
+        let Ok(mut entry) = zip.by_index(i) else { continue };
+        let name = entry.name().to_ascii_lowercase();
+        if !(name.ends_with(".xhtml") || name.ends_with(".html") || name.ends_with(".htm")) || entry.size() > 16 * 1024 * 1024 {
+            continue;
+        }
+        let mut html = String::new();
+        if entry.read_to_string(&mut html).is_err() {
+            continue;
+        }
+        let body = html.find("<body").map_or(html.as_str(), |b| &html[b..]);
+        words += html_text(body)
+            .split_whitespace()
+            .filter(|w| w.chars().any(|c| c.is_alphanumeric()))
+            .count() as u32;
+    }
+    details.words = Some(words).filter(|&w| w > 0);
+
+    let _ = fs::create_dir_all(CACHE_DIR);
+    let body = format!(
+        "{}\n{}\n",
+        details.words.map(|w| w.to_string()).unwrap_or_default(),
+        details.description.as_deref().unwrap_or("")
+    );
+    let _ = fs::write(&cpath, body);
+    details
+}
