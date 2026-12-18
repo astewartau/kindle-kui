@@ -296,10 +296,12 @@ if want_phase reader; then
     echo "  closing a book returns to KUI. Create /mnt/us/KOREADER_FULL to switch it off."
     if ask "Install the KOReader reading-mode patch?" "y"; then
         if [ "$DRY_RUN" -eq 1 ]; then
-            echo "  [dry-run] Would upload koreader/patches/2-kui-reading-mode.lua to /mnt/us/koreader/patches/"
+            echo "  [dry-run] Would upload koreader/patches/2-kui-reading-mode.lua and koreader/icons/kui.*.svg"
         else
             rsh 'mkdir -p /mnt/us/koreader/patches && cat > /mnt/us/koreader/patches/2-kui-reading-mode.lua && sync' \
                 < "$ROOT_DIR/koreader/patches/2-kui-reading-mode.lua"
+            tar -cf - -C "$ROOT_DIR/koreader/icons" $(cd "$ROOT_DIR/koreader/icons" && ls kui.*.svg) \
+                | rsh 'mkdir -p /mnt/us/koreader/icons && tar -xf - -C /mnt/us/koreader/icons && sync'
             echo "  -> Installed; takes effect the next time KOReader opens a book."
         fi
     fi

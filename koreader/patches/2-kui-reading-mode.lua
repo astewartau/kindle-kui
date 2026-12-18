@@ -2,7 +2,8 @@
 KUI reading mode: KOReader is only for reading. KUI opens books and owns the library,
 Wi-Fi, sleep screen and the rest, so this patch:
 
-- keeps a small menu (contents, text, look up, light & screen, book, Back to KUI)
+- keeps a small menu: Contents, Aa (text), Look up, Light, Book and Home, with
+  Material icons from <koreader>/icons/kui.*.svg
   and drops every other item, including the file browser, history, favorites
   and collections;
 - returns to KUI wherever KOReader would show its file browser (closing a book,
@@ -73,20 +74,31 @@ local ORDER = {
     setting = {
         "frontlight",
         "night_mode",
-        "----------------------------",
-        "taps_and_gestures",
-        "status_bar",
-        "screen",
-        "----------------------------",
-        "read_timer",
-        "exporter",
     },
     main = {
         "book_status",
         "book_info",
         "----------------------------",
+        "status_bar",
+        "taps_and_gestures",
+        "screen",
+        "----------------------------",
+        "read_timer",
+        "exporter",
+        "----------------------------",
         "kui_back",
     },
+}
+
+-- Tab icons, installed to <koreader>/icons/ from kindle-kui's koreader/icons/
+-- (Material Design Icons, Apache 2.0). Names are our own, so KOREADER_FULL keeps KOReader's.
+local TAB_ICONS = {
+    navi = "kui.contents",
+    typeset = "kui.text",
+    search = "kui.lookup",
+    setting = "kui.light",
+    main = "kui.book",
+    kui_home = "kui.home",
 }
 
 -- Plugins for finding, fetching or syncing books, and others KUI replaces.
@@ -120,6 +132,12 @@ MenuSorter.mergeAndSort = function(self, config_prefix, item_table, order)
             back_to_kui()
         end,
     }
+    local icons_dir = require("datastorage"):getDataDir() .. "/icons/"
+    for id, icon in pairs(TAB_ICONS) do
+        if item_table[id] and lfs.attributes(icons_dir .. icon .. ".svg", "mode") then
+            item_table[id].icon = icon
+        end
+    end
     item_table.kui_back = {
         text = _("Back to KUI"),
         callback = back_to_kui,
