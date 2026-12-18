@@ -1,5 +1,6 @@
 mod covers;
 mod fb;
+mod gencover;
 mod input;
 mod sys;
 
@@ -575,16 +576,14 @@ fn draw_cover_box(
         }
     }
 
-    fb.fill_rounded_rect(r, rad, INK);
-    let spine = if big { 20 } else { 10 };
-    fb.fill_rect(Rect::new(r.x + spine, r.y, if big { 3 } else { 2 }, r.h), PAPER);
-    let mono = book
-        .and_then(|b| b.title.chars().find(|c| c.is_alphabetic()))
-        .unwrap_or('K')
-        .to_ascii_uppercase()
-        .to_string();
-    let mono_px = if big { 86.0 } else { 36.0 };
-    fb.draw_text_centered(&fonts.serif_bold, &mono, r, mono_px, PAPER, 0.0);
+    match book {
+        Some(b) => gencover::draw(fb, fonts, &b.title, &b.author, r, 0),
+        None => {
+            fb.fill_rounded_rect(r, rad, INK);
+            let mono_px = if big { 86.0 } else { 36.0 };
+            fb.draw_text_centered(&fonts.serif_bold, "K", r, mono_px, PAPER, 0.0);
+        }
+    }
 }
 
 /// Greedy word wrap into at most `max_lines`; the last line is ellipsised if text remains.
@@ -1400,22 +1399,7 @@ fn draw_sleep_cover(
             if let Some(cov) = covers::load_cover(&book.path, SCREEN_W as u32, SCREEN_H as u32) {
                 fb.blit_y8(0, 0, cov.w, cov.h, &cov.pixels);
             } else {
-                // No cover: set the book like a title page
-                let w = SCREEN_W as i32 - 320;
-                let lines = wrap_text(&fonts.serif_bold, &book.title, 76.0, w - 16, 4);
-                let line_h = 92;
-                let block_h = lines.len() as i32 * line_h + 150;
-                let mut y = (SCREEN_H as i32 - block_h) / 2 - 40 + line_h;
-                for line in &lines {
-                    fb.draw_text_centered(&fonts.serif_bold, line, Rect::new(160, y - line_h + 8, w, line_h), 76.0, INK, 0.0);
-                    y += line_h;
-                }
-                fb.fill_rect(Rect::new((SCREEN_W as i32 - 160) / 2, y + 10, 160, 3), INK);
-                fb.draw_text_centered(&fonts.serif_italic, &book.author, Rect::new(160, y + 40, w, 60), 40.0, SUBTLE, 0.0);
-                if let Some(ser) = book.series_label() {
-                    let cw = caps_width(fonts, &ser, 22.0);
-                    draw_caps(fb, fonts, &ser, (SCREEN_W as i32 - cw) / 2, y + 130, 22.0, MUTED);
-                }
+                gencover::draw(fb, fonts, &book.title, &book.author, Rect::new(0, 0, SCREEN_W as i32, SCREEN_H as i32), 150);
             }
         }
     }
@@ -2697,6 +2681,7 @@ fn main() {
                     );
                 }
             }
+            Ok(TouchEvent::LongPress { .. }) => {}
             Err(_) => break,
         }
     }

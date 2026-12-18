@@ -325,7 +325,9 @@ impl Framebuffer {
         let inner_rf = (rf - t).max(0.0);
 
         for y in y0..y1 {
-            let in_vert_band = y >= r.y + rad && y < r.y + r.h - rad;
+            // Square corners still need their top and bottom edges
+            let edge = rad.max(thickness);
+            let in_vert_band = y >= r.y + edge && y < r.y + r.h - edge;
             if in_vert_band {
                 self.fill_rect(Rect::new(r.x, y, thickness, 1), color);
                 self.fill_rect(Rect::new(r.x + r.w - thickness, y, thickness, 1), color);
