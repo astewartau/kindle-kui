@@ -3,24 +3,34 @@
 # returning the Kindle to its stock Amazon UI. Books, KOReader, and jailbreak stay untouched!
 #
 # Usage:
-#   ./uninstall.sh <kindle-ip> [--ssh-key ~/.ssh/id_ed25519] [--purge-userstore]
+#   ./uninstall.sh [kindle-ip] [--ssh-key ~/.ssh/id_ed25519] [--purge-userstore]
+#   (kindle-ip and --ssh-key are optional if configured in local/kindle.env)
 set -euo pipefail
 
-if [ "$#" -lt 1 ]; then
-    echo "Usage: $0 <kindle-ip> [--ssh-key PATH] [--purge-userstore]" >&2
-    exit 1
-fi
-
-HOST="$1"; shift
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HOST=""
 SSH_KEY=""
 PURGE=0
+
+if [ -f "$ROOT_DIR/local/kindle.env" ]; then
+    # shellcheck disable=SC1091
+    source "$ROOT_DIR/local/kindle.env"
+    HOST="${KINDLE_IP:-}"
+fi
+
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -i|--ssh-key)      SSH_KEY="$2"; shift 2 ;;
         --purge-userstore) PURGE=1; shift ;;
-        *) echo "Unknown arg: $1" >&2; exit 1 ;;
+        -*) echo "Unknown arg: $1" >&2; exit 1 ;;
+        *)  HOST="$1"; shift ;;
     esac
 done
+
+if [ -z "$HOST" ]; then
+    echo "Usage: $0 [kindle-ip] [--ssh-key PATH] [--purge-userstore]" >&2
+    exit 1
+fi
 
 SSH_OPTS=(-o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new)
 [ -n "$SSH_KEY" ] && SSH_OPTS+=(-i "$SSH_KEY")

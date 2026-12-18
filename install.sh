@@ -9,7 +9,8 @@
 #   - Leaves a clean rollback path via ./uninstall.sh <kindle-ip> and /mnt/us/*_OFF kill switches.
 #
 # Usage:
-#   ./install.sh <kindle-ip> [--ssh-key ~/.ssh/id_ed25519] [--dry-run] [--only PHASE] [--force]
+#   ./install.sh [kindle-ip] [--ssh-key ~/.ssh/id_ed25519] [--dry-run] [--only PHASE] [--force]
+#   (kindle-ip and --ssh-key are optional if configured in local/kindle.env)
 #
 # Phases for --only:
 #   backup | firewall | debloat | kui | tailscale | splash | clock
@@ -19,9 +20,19 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 HOST=""
 SSH_KEY=""
+TAILSCALE_HOSTNAME="kindle-pw5"
+KINDLE_TZ_FILE=""
+BACKUP_DIR=""
 DRY_RUN=0
 FORCE=0
 ONLY=""
+
+# Load optional gitignored personal overlay (local/kindle.env)
+if [ -f "$ROOT_DIR/local/kindle.env" ]; then
+    # shellcheck disable=SC1091
+    source "$ROOT_DIR/local/kindle.env"
+    HOST="${KINDLE_IP:-}"
+fi
 
 usage() {
     sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
@@ -37,7 +48,7 @@ while [ "$#" -gt 0 ]; do
         -h|--help)    usage ;;
         -*)           echo "Unknown option: $1" >&2; usage ;;
         *)
-            if [ -z "$HOST" ]; then HOST="$1"; else echo "Unexpected arg: $1" >&2; usage; fi
+            if [ -z "$HOST" ] || [ "$HOST" = "${KINDLE_IP:-}" ]; then HOST="$1"; else echo "Unexpected arg: $1" >&2; usage; fi
             shift ;;
     esac
 done
@@ -142,7 +153,7 @@ if want_phase backup; then
         if [ "$DRY_RUN" -eq 1 ]; then
             echo "  [dry-run] Would run ./scripts/backup-kindle.sh $HOST"
         else
-            "$ROOT_DIR/scripts/backup-kindle.sh" "$HOST" "" "$SSH_KEY"
+            "$ROOT_DIR/scripts/backup-kindle.sh" "$HOST" "$BACKUP_DIR" "$SSH_KEY"
         fi
     fi
     echo
@@ -313,7 +324,7 @@ if want_phase tailscale; then
             rm -rf "$TS_TMP"
             trap - EXIT
             echo "  -> To authorize your Kindle on your tailnet, run:"
-            echo "     ssh root@${HOST} '/mnt/us/apps/tailscale/tailscale-toggle.sh on && /mnt/us/apps/tailscale/tailscale --socket=/var/run/tailscale/tailscaled.sock up --netfilter-mode=off --accept-dns=false --accept-routes=false --hostname=kindle-pw5'"
+            echo "     ssh root@${HOST} '/mnt/us/apps/tailscale/tailscale-toggle.sh on && /mnt/us/apps/tailscale/tailscale --socket=/var/run/tailscale/tailscaled.sock up --netfilter-mode=off --accept-dns=false --accept-routes=false --hostname=${TAILSCALE_HOSTNAME}'"
         fi
     fi
     echo
@@ -346,8 +357,8 @@ fi
 # --- Phase 7: Optional Timezone & Hardware RTC Sync ---
 if want_phase clock; then
     echo "--- Phase 7: Sync Timezone & Hardware Clock from Laptop ---"
-    LOCAL_TZ=$(readlink -f /etc/localtime 2>/dev/null || true)
-    echo "    Detected host timezone file: ${LOCAL_TZ:-unknown}"
+    LOCAL_TZ="${KINDLE_TZ_FILE:-$(readlink -f /etc/localtime 2>/dev/null || true)}"
+    echo "    Detected timezone file: ${LOCAL_TZ:-unknown}"
     if ask "Sync Kindle timezone and UTC hardware clock to this computer?" "y"; then
         if [ "$DRY_RUN" -eq 1 ]; then
             echo "  [dry-run] Would copy timezone to /var/local/system/tz and sync UTC + hwclock"

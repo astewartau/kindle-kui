@@ -53,6 +53,8 @@ Run the interactive, phase-gated installer (prompts `[y/N]` for each component):
 ./install.sh 192.168.15.244 --ssh-key ~/.ssh/id_ed25519
 ```
 
+*(Tip: Copy [`local/kindle.env.example`](local/kindle.env.example) to `local/kindle.env` — which is gitignored — to save your personal Kindle IP, MAC, SSH key, and timezone so `./install.sh` and `./uninstall.sh` run with zero arguments and never risk leaking personal config to GitHub.)*
+
 You can also run or update any single phase anytime:
 ```sh
 ./install.sh <kindle-ip> --only backup      # Read-only partition backup + SHA-256 verify

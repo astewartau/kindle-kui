@@ -13,3 +13,7 @@ tailscale/tailscale
 wallpapers/*
 !wallpapers/README.md
 out-splash/
+
+# Personal per-device overlay (IPs, MACs, notes, Tailscale info — NEVER committed!)
+local/*
+!local/kindle.env.example
