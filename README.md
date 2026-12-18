@@ -1,0 +1,125 @@
+# kindle-kui
+
+**De-Amazoned, LAN-only Kindle stack + a pure-Rust, print-editorial e-ink launcher (`KUI`).**
+
+Tested end-to-end on a **Kindle Paperwhite 5 (11th Gen, `malbec`/`bellatrix`, firmware `5.17.1.0.3`, `armv7l` hard-float)**, with a desktop browser simulator and a phase-gated SSH installer that never modifies stock Amazon system files.
+
+| Home (List, Large) | Home (Grid) | Settings Sheet | Wi-Fi & Security |
+| :---: | :---: | :---: | :---: |
+| ![Home List](screenshots/01-home-list.png) | ![Home Grid](screenshots/02-home-grid.png) | ![Settings](screenshots/09-settings-sheet.png) | ![Wi-Fi & Security](screenshots/04-wifi-system-sheet.png) |
+
+---
+
+## What's Inside
+
+1. **KUI (`kui/`) — Pure-Rust E-Ink Launcher (`1236×1648` `/dev/fb0`)**
+   - Print-editorial monochrome design using the Kindle's own Bookerly serif fonts (zero X11/GTK/Qt overhead).
+   - **Zero-polling event loop:** Uses `/usr/bin/lipc-wait-event` + single `poll()` over touch + `powerd` (`~0%` idle CPU, 0 wakeups while asleep, minute-aligned 12-hour clock).
+   - **Library & Reading:** EPUB cover extraction + background pre-warming, reading progress & series metadata from KOReader `.sdr` sidecars, List & 2-line Grid views, swipe & button paging, daily rotating KOReader highlight pull-quote (tap to cycle or jump into the book), and direct `./reader.lua` launch.
+   - **3-Step Text Size Scaling:** `Standard` (`1.0×`), **`Large`** (`1.18×`, default), and `Extra Large` (`1.34×`) persisted in `/mnt/us/apps/kui/prefs.txt`.
+   - **Ghost-free dropdown sheets:** Frontlight (Brightness + Warmth sliders & presets), Wi-Fi & Security (saved networks, key-only LAN SSH toggle, on-demand Tailscale toggle, live firewall/debloat check), and Settings (Text size, `Book cover | Wallpapers` sleep screen, Refresh library, Open KOReader, Exit to Stock UI).
+   - **Resilience:** Runs staged in RAM (`/var/tmp/kui`, `cwd=/`) so USB Drive Mode always unmounts cleanly; clean Stock UI restore (zero ghosting, zero crash-recovery popups); calm custom Recovery Screen with log tail if KUI ever exits abnormally.
+   - **Desktop Simulator (`kui/sim.py`):** Zero-dependency local browser simulator + PNG preview renderer for rapid UI development on your computer.
+
+2. **Safe LAN-Only Hardening & Debloat (`harden/`)**
+   - **Atomic LAN-only firewall + IPv6 kill switch (`firewall.sh`):** Runs before `wifid` and `lab126` via `/etc/upstart/local-firewall.conf` (`INPUT/FORWARD/OUTPUT DROP`; allows RFC1918 private LAN, `usb0`, `lo`, and DHCP only).
+   - **13 Amazon update & telemetry jobs stopped post-boot (`debloat.sh` + `rebloat.sh`):** Includes deterministic health checks, a **2-boot failsafe** (auto-creates `/mnt/us/DEBLOAT_OFF` if 2 boots ever fail), and event-driven auto-heal when Upstart respawns `tmd`/`phd`.
+   - **Custom full-screen boot/shutdown/sleep wallpapers:** Optional random wallpaper cycling from `/mnt/us/harden/splash/` (staged in RAM + 5.17 KPP SVG wrappers) with `scripts/make-splash.py` to convert any folder of images.
+
+3. **On-Demand GID-Isolated Tailscale (`tailscale/`)**
+   - Official static ARMv7 `tailscaled` living entirely in `/mnt/us/apps/tailscale/` (**zero rootfs changes**).
+   - **OFF by default** (0 processes, 0 RAM, 0 battery) and **auto-stops on device sleep** across KUI, KOReader, and Stock UI.
+   - Uses `kui --exec-gid 9999` + `iptables -m owner --gid-owner 9999` + `--netfilter-mode=off` so **only `tailscaled`** can reach the internet while **100% of Amazon services remain blocked** (`Operation not permitted`).
+
+---
+
+## Quick Start
+
+### Starting from a brand-new (stock) Kindle?
+Follow **[docs/PREREQUISITES.md](docs/PREREQUISITES.md)** first. It walks through every step from out-of-the-box firmware:
+1. Enable Airplane Mode immediately (prevent OTA updates)
+2. Jailbreak (WinterBreak / AdBreak / LanguageBreak) + Universal Hotfix
+3. Install MRPI, KUAL, `renameotabin`, KOReader (`kindlehf`), and key-only USBNetwork Lite SSH
+4. Install Rust + the `armv7-unknown-linux-musleabihf` target on your computer
+
+### Once SSH works (USB `192.168.15.244` or LAN IP)
+Preview what the installer will do without touching the Kindle:
+```sh
+./install.sh 192.168.15.244 --ssh-key ~/.ssh/id_ed25519 --dry-run
+```
+
+Run the interactive, phase-gated installer (prompts `[y/N]` for each component):
+```sh
+./install.sh 192.168.15.244 --ssh-key ~/.ssh/id_ed25519
+```
+
+You can also run or update any single phase anytime:
+```sh
+./install.sh <kindle-ip> --only backup      # Read-only partition backup + SHA-256 verify
+./install.sh <kindle-ip> --only firewall    # LAN-only iptables + IPv6 off + WIFI_NO_NET_PROBE
+./install.sh <kindle-ip> --only debloat     # 13-service stoplist + auto-heal + 2-boot failsafe
+./install.sh <kindle-ip> --only kui         # Build & hot-reload KUI + KUAL entry + shutdown splash
+./install.sh <kindle-ip> --only tailscale   # Download & install GID-isolated Tailscale
+./install.sh <kindle-ip> --only splash      # Convert ./wallpapers/* and upload to /mnt/us/harden/splash/
+./install.sh <kindle-ip> --only clock       # Sync Kindle timezone & hardware RTC from your computer
+```
+
+---
+
+## Custom Wallpapers (Boot, Shutdown & Sleep)
+
+No copyrighted wallpapers are bundled in this repo. Drop any `.png`, `.jpg`, or `.webp` images into [`wallpapers/`](wallpapers/README.md) and run:
+```sh
+./install.sh <kindle-ip> --only splash
+```
+Or convert them offline first with [`scripts/make-splash.py`](scripts/make-splash.py):
+```sh
+python3 scripts/make-splash.py wallpapers/ out-splash/
+```
+
+---
+
+## Desktop UI Simulator & Development
+
+You can iterate on KUI's UI on your laptop without touching the Kindle:
+```sh
+# Render all 10 UI preview PNGs
+cd kui && cargo run --release -- --preview ../screenshots
+
+# Launch interactive clickable/swipeable simulator in your browser (http://127.0.0.1:8765)
+python3 kui/sim.py
+
+# Cross-compile static ARMv7 binary for Kindle (uses rust-lld — no C cross-toolchain required)
+cd kui && cargo build --target armv7-unknown-linux-musleabihf --release
+```
+
+---
+
+## Safety, Kill Switches & Rollback
+
+Every rootfs change is **100% additive** (only 4 tiny `/etc/upstart/local-*.conf` files — zero stock Amazon files are ever edited). You can disable any feature over USB Drive Mode (no SSH needed!) by creating or deleting flag files in the Kindle's root folder (`/mnt/us/`):
+
+| Action | Flag file on `/mnt/us/` |
+|---|---|
+| Return to Stock Amazon UI temporarily | Tap **Settings (`⚙`) → Exit to Stock UI** (re-enter via KUAL → *Launch KUI*) |
+| Stop booting directly into KUI | Delete `/mnt/us/KUI_AUTOSTART` |
+| Disable service debloating (keeps firewall ON) | Create empty `/mnt/us/DEBLOAT_OFF` |
+| Revert to stock `iptables` on next boot | Create empty `/mnt/us/FIREWALL_OFF` |
+| Disable custom boot/shutdown splash | Create empty `/mnt/us/SPLASH_OFF` |
+| Force reboot if ever frozen | Hold power button for ~40 seconds |
+
+To completely uninstall all Upstart hooks and restore stock Amazon UI:
+```sh
+./uninstall.sh <kindle-ip> --ssh-key ~/.ssh/id_ed25519
+# Add --purge-userstore to also remove /mnt/us/apps/ and /mnt/us/harden/
+```
+
+---
+
+## Documentation
+- **[docs/PREREQUISITES.md](docs/PREREQUISITES.md)** — Full step-by-step setup starting from a fresh stock Kindle
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — Paperwhite 5 / firmware 5.17 internals, safety invariants, and firewall design
+- **[docs/PORTING.md](docs/PORTING.md)** — How to adapt `kindle-kui` to other Kindle models, resolutions, and firmwares
+
+## Disclaimer
+Modifying a Kindle's software carries inherent risk — especially on Paperwhite 5 devices, which have **no separate recovery (`diags`) partition**. Always take a full read-only partition backup (`./scripts/backup-kindle.sh`) before making any rootfs changes, and never touch the bootloader, kernel, or partition table.

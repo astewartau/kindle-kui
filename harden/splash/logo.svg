@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="340px" height="182px" viewBox="0 0 340 182" version="1.1" xmlns="http://www.w3.org/2000/svg">
+  <rect width="340" height="182" fill="#ffffff"/>
+  <g fill="none" stroke="#000000" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="170" y1="62" x2="170" y2="128"/>
+    <path d="M170,62 L148,48 L106,48 L106,114 L148,114 L170,128"/>
+    <path d="M170,62 L192,48 L234,48 L234,114 L192,114 L170,128"/>
+  </g>
+  <g stroke="#555555" stroke-width="3" stroke-linecap="round">
+    <line x1="122" y1="70" x2="152" y2="70"/>
+    <line x1="122" y1="86" x2="152" y2="86"/>
+    <line x1="122" y1="100" x2="144" y2="100"/>
+    <line x1="188" y1="70" x2="218" y2="70"/>
+    <line x1="188" y1="86" x2="218" y2="86"/>
+    <line x1="188" y1="100" x2="210" y2="100"/>
+  </g>
+</svg>

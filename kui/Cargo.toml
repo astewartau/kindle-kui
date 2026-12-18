@@ -1,0 +1,16 @@
+[package]
+name = "kui"
+version = "0.7.1"
+edition = "2021"
+
+[dependencies]
+fontdue = "0.9"
+libc = "0.2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

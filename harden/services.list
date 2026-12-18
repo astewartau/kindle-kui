@@ -1,0 +1,20 @@
+# Amazon upstart jobs to stop after boot (one per line; # = comment).
+# Add ONE service at a time, reboot, and verify sleep, frontlight, charging,
+# and USB mode before adding the next!
+
+# --- Priority 1: Update / command / download / phone-home path ---
+todo
+tmd
+dmld
+phd
+
+# --- Priority 2: Telemetry / metrics / logging ---
+fastmetrics
+minervad
+minerva_service
+perfd
+demd
+stackdumpd
+logmgr
+ace_messaging_service
+ace_eventmgr

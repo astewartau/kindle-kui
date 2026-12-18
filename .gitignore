@@ -1,0 +1,15 @@
+# Rust build artifacts
+kui/target/
+
+# Temporary archives & local staging
+*.tgz
+*.tar.gz
+kindle-backup-*/
+tailscale/tailscale_*
+tailscale/tailscaled
+tailscale/tailscale
+
+# User wallpapers (keep folder + README only; never commit personal/copyrighted art)
+wallpapers/*
+!wallpapers/README.md
+out-splash/

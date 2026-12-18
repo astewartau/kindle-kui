@@ -1,0 +1,10 @@
+{
+    "items": [
+        {
+            "name": "Launch KUI",
+            "priority": -999,
+            "action": "bin/launch.sh",
+            "exitmenu": true
+        }
+    ]
+}
