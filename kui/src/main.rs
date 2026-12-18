@@ -132,7 +132,6 @@ struct Layout {
     sleep_cover_btn: Rect,
     sleep_wall_btn: Rect,
     refresh_btn: Rect,
-    koreader_btn: Rect,
     stock_btn: Rect,
 }
 
@@ -335,10 +334,9 @@ fn compute_layout(
     let raw_s_bottom = y0 + 506;
     let s_bottom = snap_sheet_bottom(raw_s_bottom, has_quote, text_size);
     let fy = s_bottom - 76 - 26;
-    let bw = (sw - 48) / 3;
+    let bw = (sw - 24) / 2;
     let refresh_btn = Rect::new(sx, fy, bw, 76);
-    let koreader_btn = Rect::new(sx + bw + 24, fy, bw, 76);
-    let stock_btn = Rect::new(sx + (bw + 24) * 2, fy, bw, 76);
+    let stock_btn = Rect::new(sx + bw + 24, fy, bw, 76);
     let sl_top = sz_y + 102 + 18;
     let sl_bot = fy - 12;
     let sl_y = (sl_top + sl_bot) / 2 + 10;
@@ -378,7 +376,6 @@ fn compute_layout(
         sleep_cover_btn,
         sleep_wall_btn,
         refresh_btn,
-        koreader_btn,
         stock_btn,
     }
 }
@@ -704,7 +701,7 @@ fn draw_hero_card(fb: &mut Framebuffer, fonts: &Fonts, layout: &Layout, recent: 
 
     let Some(book) = recent else {
         fb.draw_text(&fonts.serif_bold, "Your Library", text_x, card.y + 92, title_px, INK, 0.0, Some(text_w));
-        fb.draw_text(&fonts.serif_italic, "Tap to open KOReader", text_x, card.y + 148, 28.0 * us, SUBTLE, 0.0, Some(text_w));
+        fb.draw_text(&fonts.serif_italic, "Add books to documents/Books over USB", text_x, card.y + 148, 28.0 * us, SUBTLE, 0.0, Some(text_w));
         return;
     };
 
@@ -1352,11 +1349,9 @@ fn draw_settings_sheet(
     fb.hline(sx, layout.refresh_btn.y - 12, sw, 1, HAIRLINE);
     let act_px = 27.0 * us;
     draw_action(fb, fonts, layout.refresh_btn, "Refresh library", false, act_px);
-    draw_action(fb, fonts, layout.koreader_btn, "Open KOReader", false, act_px);
     draw_action(fb, fonts, layout.stock_btn, "Exit to Stock UI", false, act_px);
-    for b in [layout.koreader_btn, layout.stock_btn] {
-        fb.fill_rect(Rect::new(b.x - 12, b.y + 18, 1, b.h - 36), HAIRLINE);
-    }
+    let b = layout.stock_btn;
+    fb.fill_rect(Rect::new(b.x - 12, b.y + 18, 1, b.h - 36), HAIRLINE);
 }
 
 #[derive(Clone, Copy)]
@@ -2344,7 +2339,7 @@ fn run_sim_pipe(frame_path: &str) {
                         sleep_wallpapers = false;
                     } else if layout.sleep_wall_btn.contains(x, y) {
                         sleep_wallpapers = true;
-                    } else if layout.refresh_btn.contains(x, y) || layout.koreader_btn.contains(x, y) {
+                    } else if layout.refresh_btn.contains(x, y) {
                         overlay = Overlay::None;
                     } else if layout.stock_btn.contains(x, y) {
                         println!("STOCK_UI");
@@ -3048,13 +3043,6 @@ fn main() {
                         continue;
                     }
 
-                    if layout.koreader_btn.contains(x, y) {
-                        touch.release_grab();
-                        sys::launch_koreader(None);
-                        after_koreader!();
-                        continue;
-                    }
-
                     if layout.stock_btn.contains(x, y) {
                         draw_action(&mut fb, &fonts, layout.stock_btn, "Restoring...", true, 27.0 * prefs.text_size.ui_scale());
                         fb.flush(layout.stock_btn, RefreshMode::FastDu);
@@ -3138,7 +3126,7 @@ fn main() {
                 }
 
                 // --- Hero card -> open recent book in KOReader ---
-                if layout.hero_card.contains(x, y) {
+                if layout.hero_card.contains(x, y) && recent.is_some() {
                     flash_tap_feedback(&mut fb, layout.hero_card);
                     touch.release_grab();
                     sys::launch_koreader(recent.as_ref().map(|b| b.path.as_path()));
