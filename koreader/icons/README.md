@@ -6,7 +6,7 @@
 |---|---|---|
 | `kui.contents.svg` | Contents | `table-of-contents` |
 | `kui.text.svg` | Text (Aa) | `format-letter-case` |
-| `kui.lookup.svg` | Look up | `book-search-outline` |
+| `kui.lookup.svg` | Look up | `magnify` |
 | `kui.light.svg` | Light | `white-balance-sunny` |
 | `kui.book.svg` | Book | `book-open-page-variant-outline` |
 | `kui.home.svg` | Home (back to KUI) | `home-outline` |
