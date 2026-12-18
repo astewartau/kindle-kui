@@ -168,6 +168,10 @@ MenuSorter.mergeAndSort = function(self, config_prefix, item_table, order)
     for id in pairs(item_table) do
         if not keep[id] then item_table[id] = nil end
     end
+    -- Drop order entries for removed submenus too, or MenuSorter logs "menu id not found"
+    for id in pairs(merged) do
+        if not keep[id] then merged[id] = nil end
+    end
     return self:sort(item_table, merged)
 end
 
