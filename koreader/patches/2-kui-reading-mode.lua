@@ -2,10 +2,9 @@
 KUI reading mode: KOReader is only for reading. KUI opens books and owns the library,
 Wi-Fi, sleep screen and the rest, so this patch:
 
-- keeps a small menu: Contents, Aa (text), Look up, Light, Book and Home, with
-  Material icons from <koreader>/icons/kui.*.svg
-  and drops every other item, including the file browser, history, favorites
-  and collections;
+- keeps seven tabs (Contents, Notes, Aa, Look up, Display, Book, Home) with
+  Material icons from <koreader>/icons/kui.*.svg, and drops every other item,
+  including the file browser, history, favorites and collections;
 - returns to KUI wherever KOReader would show its file browser (closing a book,
   the Home gesture, a file that fails to open);
 - ignores gestures that would open history, favorites, collections or another file;
@@ -36,10 +35,10 @@ local _ = require("gettext")
 -- The reader menu. Tab and item ids are KOReader's (frontend/ui/elements/reader_menu_order.lua);
 -- anything not reachable from here is removed rather than shown under "NEW:".
 local ORDER = {
-    ["KOMenu:menu_buttons"] = { "navi", "typeset", "search", "setting", "main", "kui_home" },
+    ["KOMenu:menu_buttons"] = { "navi", "kui_notes", "typeset", "search", "setting", "main", "kui_home" },
+    -- Where am I
     navi = {
         "table_of_contents",
-        "bookmarks",
         "----------------------------",
         "book_map",
         "page_browser",
@@ -50,6 +49,15 @@ local ORDER = {
         "go_to_previous_location",
         "go_to_next_location",
     },
+    -- What have I marked ("bookmarks" is KOReader's list of bookmarks, highlights and notes)
+    kui_notes = {
+        "bookmarks",
+        "bookmark_search",
+        "----------------------------",
+        "highlight_options",
+        "exporter",
+    },
+    -- How does the text look
     typeset = {
         "change_font",
         "typography",
@@ -57,13 +65,11 @@ local ORDER = {
         "----------------------------",
         "switch_zoom_mode",
         "page_overlap",
-        "----------------------------",
-        "highlight_options",
     },
+    -- What does this mean, where is it
     search = {
         "fulltext_search",
         "fulltext_search_findall_results",
-        "bookmark_search",
         "----------------------------",
         "dictionary_lookup",
         "dictionary_lookup_history",
@@ -71,20 +77,21 @@ local ORDER = {
         "----------------------------",
         "dictionary_settings",
     },
+    -- How the screen looks and responds
     setting = {
         "frontlight",
         "night_mode",
+        "----------------------------",
+        "status_bar",
+        "screen",
+        "taps_and_gestures",
     },
+    -- This book, and the way home
     main = {
         "book_status",
         "book_info",
         "----------------------------",
-        "status_bar",
-        "taps_and_gestures",
-        "screen",
-        "----------------------------",
         "read_timer",
-        "exporter",
         "----------------------------",
         "kui_back",
     },
@@ -94,6 +101,7 @@ local ORDER = {
 -- (Material Design Icons, Apache 2.0). Names are our own, so KOREADER_FULL keeps KOReader's.
 local TAB_ICONS = {
     navi = "kui.contents",
+    kui_notes = "kui.notes",
     typeset = "kui.text",
     search = "kui.lookup",
     setting = "kui.light",
@@ -121,6 +129,7 @@ MenuSorter.mergeAndSort = function(self, config_prefix, item_table, order)
     if config_prefix ~= "reader" then
         return orig_merge(self, config_prefix, item_table, order)
     end
+    item_table.kui_notes = { icon = "appbar.navigation" }
     item_table.kui_home = {
         icon = "home",
         remember = false,

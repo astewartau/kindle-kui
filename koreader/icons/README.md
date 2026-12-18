@@ -5,9 +5,10 @@
 | File | Tab | Material Design Icons name |
 |---|---|---|
 | `kui.contents.svg` | Contents | `table-of-contents` |
+| `kui.notes.svg` | Notes (bookmarks, highlights) | `bookmark-outline` |
 | `kui.text.svg` | Text (Aa) | `format-letter-case` |
 | `kui.lookup.svg` | Look up | `magnify` |
-| `kui.light.svg` | Light | `white-balance-sunny` |
+| `kui.light.svg` | Display | `white-balance-sunny` |
 | `kui.book.svg` | Book | `book-open-page-variant-outline` |
 | `kui.home.svg` | Home (back to KUI) | `home-outline` |
 
