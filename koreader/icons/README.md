@@ -8,6 +8,7 @@
 | `kui.notes.svg` | Notes (bookmarks, highlights) | `bookmark-outline` |
 | `kui.text.svg` | Text (Aa) | `format-letter-case` |
 | `kui.lookup.svg` | Look up | `magnify` |
+| `kui.listen.svg` | Listen (opens KinAMP's player, when installed) | `headphones` |
 | `kui.light.svg` | Display | `white-balance-sunny` |
 | `kui.book.svg` | Book | `book-open-page-variant-outline` |
 | `kui.back.svg` | ← Back to KUI (leftmost tab) | `arrow-left` |

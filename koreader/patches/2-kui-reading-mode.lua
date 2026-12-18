@@ -2,7 +2,8 @@
 KUI reading mode: KOReader is only for reading. KUI opens books and owns the library,
 Wi-Fi, sleep screen and the rest, so this patch:
 
-- keeps a back-to-KUI arrow and six tabs (Contents, Notes, Aa, Look up, Display, Book) with
+- keeps a back-to-KUI arrow and six tabs (Contents, Notes, Aa, Look up, Display, Book), plus
+  Listen when KinAMP's kinamp.koplugin is installed, with
   Material icons from <koreader>/icons/kui.*.svg, and drops every other item,
   including the file browser, history, favorites and collections;
 - returns to KUI wherever KOReader would show its file browser (closing a book,
@@ -35,10 +36,12 @@ local _ = require("gettext")
 -- The reader menu. Tab and item ids are KOReader's (frontend/ui/elements/reader_menu_order.lua);
 -- anything not reachable from here is removed rather than shown under "NEW:".
 local ORDER = {
-    ["KOMenu:menu_buttons"] = { "kui_home", "navi", "kui_notes", "typeset", "search", "setting", "main" },
+    ["KOMenu:menu_buttons"] = { "kui_home", "navi", "kui_notes", "typeset", "search", "kui_listen", "setting", "main" },
     -- A tab with no submenu still needs an entry, or MenuSorter drops it (KOReader's own
     -- file browser tab is listed as filemanager = {} for the same reason)
     kui_home = {},
+    -- Opens KinAMP's player (kinamp.koplugin); only present when that plugin is installed
+    kui_listen = {},
     -- Where am I
     navi = {
         "table_of_contents",
@@ -110,6 +113,7 @@ local TAB_ICONS = {
     setting = "kui.light",
     main = "kui.book",
     kui_home = "kui.back",
+    kui_listen = "kui.listen",
 }
 
 -- Plugins for finding, fetching or syncing books, and others KUI replaces.
@@ -133,6 +137,19 @@ MenuSorter.mergeAndSort = function(self, config_prefix, item_table, order)
         return orig_merge(self, config_prefix, item_table, order)
     end
     item_table.kui_notes = { icon = "appbar.navigation" }
+    if item_table.kinamp then
+        item_table.kui_listen = {
+            icon = "appbar.menu",
+            remember = false,
+            callback = function()
+                local ReaderUI = require("apps/reader/readerui")
+                if ReaderUI.instance and ReaderUI.instance.menu then
+                    ReaderUI.instance.menu:onTapCloseMenu()
+                end
+                UIManager:broadcastEvent(Event:new("ShowKinAMPPlayer"))
+            end,
+        }
+    end
     item_table.kui_home = {
         icon = "home",
         remember = false,
