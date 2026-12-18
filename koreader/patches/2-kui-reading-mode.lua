@@ -2,7 +2,7 @@
 KUI reading mode: KOReader is only for reading. KUI opens books and owns the library,
 Wi-Fi, sleep screen and the rest, so this patch:
 
-- keeps seven tabs (Contents, Notes, Aa, Look up, Display, Book, Home) with
+- keeps a back-to-KUI arrow and six tabs (Contents, Notes, Aa, Look up, Display, Book) with
   Material icons from <koreader>/icons/kui.*.svg, and drops every other item,
   including the file browser, history, favorites and collections;
 - returns to KUI wherever KOReader would show its file browser (closing a book,
@@ -35,7 +35,10 @@ local _ = require("gettext")
 -- The reader menu. Tab and item ids are KOReader's (frontend/ui/elements/reader_menu_order.lua);
 -- anything not reachable from here is removed rather than shown under "NEW:".
 local ORDER = {
-    ["KOMenu:menu_buttons"] = { "navi", "kui_notes", "typeset", "search", "setting", "main", "kui_home" },
+    ["KOMenu:menu_buttons"] = { "kui_home", "navi", "kui_notes", "typeset", "search", "setting", "main" },
+    -- A tab with no submenu still needs an entry, or MenuSorter drops it (KOReader's own
+    -- file browser tab is listed as filemanager = {} for the same reason)
+    kui_home = {},
     -- Where am I
     navi = {
         "table_of_contents",
@@ -106,7 +109,7 @@ local TAB_ICONS = {
     search = "kui.lookup",
     setting = "kui.light",
     main = "kui.book",
-    kui_home = "kui.home",
+    kui_home = "kui.back",
 }
 
 -- Plugins for finding, fetching or syncing books, and others KUI replaces.

@@ -10,6 +10,6 @@
 | `kui.lookup.svg` | Look up | `magnify` |
 | `kui.light.svg` | Display | `white-balance-sunny` |
 | `kui.book.svg` | Book | `book-open-page-variant-outline` |
-| `kui.home.svg` | Home (back to KUI) | `home-outline` |
+| `kui.back.svg` | ← Back to KUI (leftmost tab) | `arrow-left` |
 
 The icons are unchanged from [Material Design Icons](https://pictogrammers.com/library/mdi/) 7.4.47 by Pictogrammers (`@mdi/svg` on npm), Apache 2.0; the licence is in `LICENSE-MaterialDesignIcons.txt`.
