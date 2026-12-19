@@ -66,6 +66,9 @@ rsh '
 echo "==> Removing /mnt/us/KUI_AUTOSTART flag..."
 rsh 'rm -f /mnt/us/KUI_AUTOSTART /mnt/us/WIFI_NO_NET_PROBE && sync'
 
+echo "==> Removing the KOReader reading-mode patch..."
+rsh 'rm -f /mnt/us/koreader/patches/2-kui-reading-mode.lua /mnt/us/koreader/icons/kui.*.svg && sync'
+
 if [ "$PURGE" -eq 1 ]; then
     echo "==> Purging /mnt/us/apps/kui, /mnt/us/apps/tailscale, /mnt/us/harden, /mnt/us/extensions/kui..."
     rsh 'rm -rf /mnt/us/apps/kui /mnt/us/apps/tailscale /mnt/us/harden /mnt/us/extensions/kui && sync'

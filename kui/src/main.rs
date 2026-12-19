@@ -1,3 +1,5 @@
+mod bt;
+mod btsheet;
 mod covers;
 mod fb;
 mod gencover;
@@ -5,6 +7,7 @@ mod input;
 mod stats;
 mod sys;
 
+use btsheet::{BtTap, BtUi};
 use fb::{Fonts, Framebuffer, Rect, RefreshMode, SCREEN_H, SCREEN_W};
 use input::{TouchEvent, TouchInput};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -67,6 +70,7 @@ enum Overlay {
     None,
     Light,
     Wifi,
+    Bluetooth,
     Settings,
     Stats,
     Details,
@@ -96,12 +100,14 @@ struct ReadingView<'a> {
     stats: &'a ReadingStats,
     goal: u32,
     details: Option<&'a Details>,
+    bt: &'a BtUi,
 }
 
 struct Layout {
     clock_rect: Rect,
     light_btn: Rect,
     wifi_btn: Rect,
+    bt_btn: Rect,
     settings_btn: Rect,
     hero_card: Rect,
     stats_link: Rect,
@@ -132,7 +138,6 @@ struct Layout {
     sleep_cover_btn: Rect,
     sleep_wall_btn: Rect,
     refresh_btn: Rect,
-    koreader_btn: Rect,
     stock_btn: Rect,
 }
 
@@ -233,10 +238,11 @@ fn compute_layout(
 ) -> Layout {
     // Tapping the clock triggers a quick full-screen de-ghost flash
     let clock_rect = Rect::new(MARGIN - 8, 24, 380, 100);
-    // Masthead right ear: [Light] | [Wi-Fi] | [Settings] | 94% [battery]
+    // Masthead right ear: [Light] | [Bluetooth] | [Wi-Fi] | [Settings] | 94% [battery]
     let settings_btn = Rect::new(MARGIN + CONTENT_W - 188 - 76, 26, 76, 92);
     let wifi_btn = Rect::new(settings_btn.x - 14 - 76, 26, 76, 92);
-    let light_btn = Rect::new(wifi_btn.x - 14 - 76, 26, 76, 92);
+    let bt_btn = Rect::new(wifi_btn.x - 14 - 76, 26, 76, 92);
+    let light_btn = Rect::new(bt_btn.x - 14 - 76, 26, 76, 92);
 
     // Lead story: the whole band opens the current book
     let hero_card = Rect::new(MARGIN, 208, CONTENT_W, 248);
@@ -335,10 +341,9 @@ fn compute_layout(
     let raw_s_bottom = y0 + 506;
     let s_bottom = snap_sheet_bottom(raw_s_bottom, has_quote, text_size);
     let fy = s_bottom - 76 - 26;
-    let bw = (sw - 48) / 3;
+    let bw = (sw - 24) / 2;
     let refresh_btn = Rect::new(sx, fy, bw, 76);
-    let koreader_btn = Rect::new(sx + bw + 24, fy, bw, 76);
-    let stock_btn = Rect::new(sx + (bw + 24) * 2, fy, bw, 76);
+    let stock_btn = Rect::new(sx + bw + 24, fy, bw, 76);
     let sl_top = sz_y + 102 + 18;
     let sl_bot = fy - 12;
     let sl_y = (sl_top + sl_bot) / 2 + 10;
@@ -350,6 +355,7 @@ fn compute_layout(
         clock_rect,
         light_btn,
         wifi_btn,
+        bt_btn,
         settings_btn,
         hero_card,
         stats_link,
@@ -378,7 +384,6 @@ fn compute_layout(
         sleep_cover_btn,
         sleep_wall_btn,
         refresh_btn,
-        koreader_btn,
         stock_btn,
     }
 }
@@ -536,7 +541,7 @@ fn draw_settings_button(fb: &mut Framebuffer, r: Rect, sheet_open: bool) {
     fb.fill_circle(cx as i32, cy as i32, 6, PAPER);
 }
 
-/// Newspaper masthead: time and dateline on the left, [Light] | [Wi-Fi] | [Settings] | Battery on the right.
+/// Newspaper masthead: time and dateline on the left, [Light] | [Bluetooth] | [Wi-Fi] | [Settings] | Battery on the right.
 fn draw_status_bar(
     fb: &mut Framebuffer,
     fonts: &Fonts,
@@ -561,6 +566,8 @@ fn draw_status_bar(
     fb.draw_text(&fonts.serif_italic, day_month, tx + 46, 102, 29.0 * us, SUBTLE, 0.0, None);
 
     draw_light_button(fb, layout.light_btn, overlay == Overlay::Light, st.brightness_lvl > 0);
+    fb.fill_rect(Rect::new(layout.bt_btn.x - 7, 48, 1, 48), HAIRLINE);
+    btsheet::draw_bt_button(fb, layout.bt_btn, overlay == Overlay::Bluetooth, st.bt_on);
     fb.fill_rect(Rect::new(layout.wifi_btn.x - 7, 48, 1, 48), HAIRLINE);
     draw_wifi_button(fb, layout.wifi_btn, overlay == Overlay::Wifi, st.wifi_enabled);
     fb.fill_rect(Rect::new(layout.settings_btn.x - 7, 48, 1, 48), HAIRLINE);
@@ -704,7 +711,7 @@ fn draw_hero_card(fb: &mut Framebuffer, fonts: &Fonts, layout: &Layout, recent: 
 
     let Some(book) = recent else {
         fb.draw_text(&fonts.serif_bold, "Your Library", text_x, card.y + 92, title_px, INK, 0.0, Some(text_w));
-        fb.draw_text(&fonts.serif_italic, "Tap to open KOReader", text_x, card.y + 148, 28.0 * us, SUBTLE, 0.0, Some(text_w));
+        fb.draw_text(&fonts.serif_italic, "Add books to documents/Books over USB", text_x, card.y + 148, 28.0 * us, SUBTLE, 0.0, Some(text_w));
         return;
     };
 
@@ -1352,11 +1359,9 @@ fn draw_settings_sheet(
     fb.hline(sx, layout.refresh_btn.y - 12, sw, 1, HAIRLINE);
     let act_px = 27.0 * us;
     draw_action(fb, fonts, layout.refresh_btn, "Refresh library", false, act_px);
-    draw_action(fb, fonts, layout.koreader_btn, "Open KOReader", false, act_px);
     draw_action(fb, fonts, layout.stock_btn, "Exit to Stock UI", false, act_px);
-    for b in [layout.koreader_btn, layout.stock_btn] {
-        fb.fill_rect(Rect::new(b.x - 12, b.y + 18, 1, b.h - 36), HAIRLINE);
-    }
+    let b = layout.stock_btn;
+    fb.fill_rect(Rect::new(b.x - 12, b.y + 18, 1, b.h - 36), HAIRLINE);
 }
 
 #[derive(Clone, Copy)]
@@ -1854,6 +1859,7 @@ fn render_all(
                 draw_wifi_sheet(fb, fonts, layout, n);
             }
         }
+        Overlay::Bluetooth => btsheet::draw_bt_sheet(fb, fonts, layout, rv.bt),
         Overlay::Settings => draw_settings_sheet(fb, fonts, layout, sleep_wallpapers),
         Overlay::Stats => draw_stats_sheet(fb, fonts, layout, rv, books, recent),
         Overlay::Details => draw_details_sheet(fb, fonts, layout, rv),
@@ -2041,6 +2047,7 @@ fn sample_sim_data() -> (SysStatus, NetDetails, Vec<Book>) {
         lan_ip: Some("192.168.1.42".to_string()),
         brightness_lvl: 12,
         warmth_lvl: 8,
+        bt_on: false,
     };
     let net = NetDetails {
         wifi_enabled: true,
@@ -2123,7 +2130,8 @@ fn run_preview(out_dir: &str) {
     let quote = &quotes[0];
     let qpos = Some((0, quotes.len()));
     let reading = stats::sample();
-    let rv = ReadingView { stats: &reading, goal: 12, details: None };
+    let mut bt = BtUi::new(true);
+    let rv = ReadingView { stats: &reading, goal: 12, details: None, bt: &bt };
 
     let l_list = compute_layout(books.len(), 0, ViewMode::List, true, TextSize::Large);
     render_all(&mut fb, &fonts, &l_list, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::None, None, Some(quote), qpos, false, &rv);
@@ -2171,10 +2179,19 @@ fn run_preview(out_dir: &str) {
         description: Some("Ged was the greatest sorcerer in Earthsea, but in his youth he was the reckless Sparrowhawk. In his hunger for power and knowledge, he tampered with long-held secrets and loosed a terrible shadow upon the world. This is the tale of his testing, how he mastered the mighty words of power, tamed an ancient dragon, and crossed death's threshold to restore the balance.".to_string()),
         words: Some(59_310),
     };
-    let rv_d = ReadingView { stats: &reading, goal: 12, details: Some(&details) };
+    let rv_d = ReadingView { stats: &reading, goal: 12, details: Some(&details), bt: &bt };
     render_all(&mut fb, &fonts, &l_list, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Details, None, Some(quote), qpos, false, &rv_d);
     fb.save_png(&dir.join("12-book-details.png")).expect("save details");
-    println!("Wrote 12 preview PNGs to {out_dir}");
+
+    bt.preview_pairing();
+    let st_bt = SysStatus { bt_on: true, ..status.clone() };
+    for (ts, name) in [(TextSize::Large, "13-bluetooth-sheet.png"), (TextSize::ExtraLarge, "14-bluetooth-extra-large.png")] {
+        let l = compute_layout(books.len(), 0, ViewMode::List, true, ts);
+        let rv_b = ReadingView { stats: &reading, goal: 12, details: None, bt: &bt };
+        render_all(&mut fb, &fonts, &l, &st_bt, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Bluetooth, None, Some(quote), qpos, false, &rv_b);
+        fb.save_png(&dir.join(name)).expect("save bluetooth");
+    }
+    println!("Wrote 14 preview PNGs to {out_dir}");
 }
 
 fn run_sim_pipe(frame_path: &str) {
@@ -2199,6 +2216,7 @@ fn run_sim_pipe(frame_path: &str) {
     let mut text_size = TextSize::Large;
     let reading = stats::sample();
     let mut goal: u32 = 12;
+    let mut bt = BtUi::new(true);
     let mut details: Option<Details> = None;
     let has_q = !quotes.is_empty();
     let mut layout = compute_layout(books.len(), page, view, has_q, text_size);
@@ -2209,7 +2227,7 @@ fn run_sim_pipe(frame_path: &str) {
         let _ = io::stdout().flush();
     };
 
-    render_all(&mut fb, &fonts, &layout, &status, &books, recent.as_ref(), page, sort, view, overlay, Some(&net), quotes.get(quote_idx), Some((quote_idx, quotes.len())), sleep_wallpapers, &ReadingView { stats: &reading, goal, details: details.as_ref() });
+    render_all(&mut fb, &fonts, &layout, &status, &books, recent.as_ref(), page, sort, view, overlay, Some(&net), quotes.get(quote_idx), Some((quote_idx, quotes.len())), sleep_wallpapers, &ReadingView { stats: &reading, goal, details: details.as_ref(), bt: &bt });
     emit(&fb);
 
     let stdin = io::stdin();
@@ -2262,6 +2280,19 @@ fn run_sim_pipe(frame_path: &str) {
                     if b_restart.contains(x, y) || b_stock.contains(x, y) || b_reboot.contains(x, y) {
                         recovery = false;
                     }
+                } else if layout.bt_btn.contains(x, y) && !matches!(overlay, Overlay::Stats | Overlay::Details) {
+                    overlay = if overlay == Overlay::Bluetooth { Overlay::None } else { Overlay::Bluetooth };
+                } else if overlay == Overlay::Bluetooth {
+                    if layout.light_btn.contains(x, y) {
+                        overlay = Overlay::Light;
+                    } else if layout.wifi_btn.contains(x, y) {
+                        overlay = Overlay::Wifi;
+                    } else if layout.settings_btn.contains(x, y) {
+                        overlay = Overlay::Settings;
+                    } else if bt.tap(x, y, has_q, text_size) == BtTap::Close {
+                        overlay = Overlay::None;
+                    }
+                    status.bt_on = bt.snap.on;
                 } else if overlay == Overlay::Stats {
                     let sl = stats_layout();
                     if sl.ring.contains(x, y) {
@@ -2344,7 +2375,7 @@ fn run_sim_pipe(frame_path: &str) {
                         sleep_wallpapers = false;
                     } else if layout.sleep_wall_btn.contains(x, y) {
                         sleep_wallpapers = true;
-                    } else if layout.refresh_btn.contains(x, y) || layout.koreader_btn.contains(x, y) {
+                    } else if layout.refresh_btn.contains(x, y) {
                         overlay = Overlay::None;
                     } else if layout.stock_btn.contains(x, y) {
                         println!("STOCK_UI");
@@ -2396,7 +2427,7 @@ fn run_sim_pipe(frame_path: &str) {
             ];
             draw_recovery_screen(&mut fb, &fonts, 101, &sample_logs);
         } else {
-            render_all(&mut fb, &fonts, &layout, &status, &books, recent.as_ref(), page, sort, view, overlay, Some(&net), quotes.get(quote_idx), Some((quote_idx, quotes.len())), sleep_wallpapers, &ReadingView { stats: &reading, goal, details: details.as_ref() });
+            render_all(&mut fb, &fonts, &layout, &status, &books, recent.as_ref(), page, sort, view, overlay, Some(&net), quotes.get(quote_idx), Some((quote_idx, quotes.len())), sleep_wallpapers, &ReadingView { stats: &reading, goal, details: details.as_ref(), bt: &bt });
         }
         emit(&fb);
     }
@@ -2528,6 +2559,8 @@ fn main() {
     let mut last_tap = Instant::now() - Duration::from_secs(1);
     let mut reading = stats::load();
     let mut details: Option<Details> = None;
+    let mut bt = BtUi::new(false);
+    bt.snap.on = status.bt_on;
 
     macro_rules! cur_quote {
         () => {
@@ -2556,7 +2589,7 @@ fn main() {
                 cur_quote!(),
                 cur_qpos!(),
                 prefs.sleep_wallpapers,
-                &ReadingView { stats: &reading, goal: prefs.yearly_goal, details: details.as_ref() },
+                &ReadingView { stats: &reading, goal: prefs.yearly_goal, details: details.as_ref(), bt: &bt },
             );
             fb.flush_full($mode);
         }};
@@ -2578,7 +2611,7 @@ fn main() {
                 cur_quote!(),
                 cur_qpos!(),
                 prefs.sleep_wallpapers,
-                &ReadingView { stats: &reading, goal: prefs.yearly_goal, details: details.as_ref() },
+                &ReadingView { stats: &reading, goal: prefs.yearly_goal, details: details.as_ref(), bt: &bt },
             );
             fb.flush($rect, $mode);
         }};
@@ -2647,8 +2680,54 @@ fn main() {
         }};
     }
 
+    // Flip a switch on screen the moment it is pressed; the change itself takes a second or more
+    macro_rules! show_switch {
+        ($row:expr, $title:expr, $sub:expr, $on:expr) => {{
+            fb.fill_rect($row, PAPER);
+            draw_switch_row(&mut fb, &fonts, $row, $title, $sub, $on, prefs.text_size.ui_scale());
+            fb.flush($row, RefreshMode::FastDu);
+        }};
+    }
+    // The Bluetooth sheet's band, masthead included
+    macro_rules! bt_band {
+        () => {{
+            let sh = bt.layout(!highlights.is_empty(), prefs.text_size).sheet;
+            Rect::new(0, 20, SCREEN_W as i32, sh.y + sh.h)
+        }};
+    }
+    macro_rules! open_bluetooth {
+        () => {{
+            overlay = Overlay::Bluetooth;
+            bt.open();
+            repaint!(RefreshMode::PartialGl16);
+        }};
+    }
+
+    let mut clock_due = Instant::now();
     while RUNNING.load(Ordering::SeqCst) {
-        match touch.next_event(next_clock_timeout_ms(was_asleep)) {
+        // While a Bluetooth operation runs, look in on it between touches
+        if bt.poll() && !was_asleep {
+            let icon = status.bt_on != bt.snap.on;
+            status.bt_on = bt.snap.on;
+            if overlay == Overlay::Bluetooth {
+                repaint_region!(bt_band!(), RefreshMode::PartialGl16);
+            } else if icon && overlay == Overlay::None {
+                draw_status_bar(&mut fb, &fonts, &layout, &status, Overlay::None);
+                fb.flush(Rect::new(0, 0, SCREEN_W as i32, STATUS_H + 6), RefreshMode::PartialGl16);
+            }
+        }
+        let bt_open = overlay == Overlay::Bluetooth;
+        let mut timeout = next_clock_timeout_ms(was_asleep);
+        if !was_asleep {
+            if bt_open {
+                bt.keep_current();
+                timeout = timeout.min(btsheet::REREAD.as_millis() as _);
+            }
+            if bt.busy() {
+                timeout = timeout.min(250);
+            }
+        }
+        match touch.next_event(timeout) {
             Ok(TouchEvent::Sleep) => {
                 was_asleep = true;
                 if !sleep_cover_drawn {
@@ -2670,15 +2749,22 @@ fn main() {
                 }
             }
             Ok(TouchEvent::Tick) => {
-                if was_asleep {
+                if was_asleep || ((bt.busy() || bt_open) && Instant::now() < clock_due) {
                     continue;
                 }
-                let next_status = sys::read_status();
+                clock_due = Instant::now() + Duration::from_millis(next_clock_timeout_ms(false) as u64);
+                let mut next_status = sys::read_status();
+                if bt.busy() || bt_open {
+                    next_status.bt_on = bt.snap.on;
+                } else {
+                    bt.snap.on = next_status.bt_on;
+                }
                 if next_status.time_str != status.time_str
                     || next_status.battery_pct != status.battery_pct
                     || next_status.charging != status.charging
                     || next_status.lan_ip != status.lan_ip
                     || next_status.wifi_enabled != status.wifi_enabled
+                    || next_status.bt_on != status.bt_on
                 {
                     status = next_status;
                     if overlay == Overlay::None {
@@ -2806,6 +2892,44 @@ fn main() {
                     continue;
                 }
 
+                // --- Masthead: Bluetooth, from the home screen or another sheet ---
+                if layout.bt_btn.contains(x, y) && matches!(overlay, Overlay::None | Overlay::Light | Overlay::Wifi | Overlay::Settings) {
+                    open_bluetooth!();
+                    continue;
+                }
+
+                // --- Overlay: Bluetooth ---
+                if overlay == Overlay::Bluetooth {
+                    if layout.light_btn.contains(x, y) {
+                        status.brightness_lvl = sys::get_brightness_lvl();
+                        status.warmth_lvl = sys::get_warmth_lvl();
+                        overlay = Overlay::Light;
+                        repaint!(RefreshMode::PartialGl16);
+                    } else if layout.wifi_btn.contains(x, y) {
+                        status = sys::read_status();
+                        net_details = Some(sys::read_net_details());
+                        overlay = Overlay::Wifi;
+                        repaint!(RefreshMode::PartialGl16);
+                    } else if layout.settings_btn.contains(x, y) {
+                        overlay = Overlay::Settings;
+                        repaint!(RefreshMode::PartialGl16);
+                    } else {
+                        let band = bt_band!();
+                        match bt.tap(x, y, !highlights.is_empty(), prefs.text_size) {
+                            BtTap::Ignored => {}
+                            BtTap::Changed => {
+                                status.bt_on = bt.snap.on;
+                                repaint_region!(band, RefreshMode::PartialGl16);
+                            }
+                            BtTap::Close => {
+                                overlay = Overlay::None;
+                                repaint!(RefreshMode::PartialGl16);
+                            }
+                        }
+                    }
+                    continue;
+                }
+
                 // --- Overlay: Frontlight Sheet ---
                 if overlay == Overlay::Light {
                     let mut fl_changed = false;
@@ -2906,6 +3030,7 @@ fn main() {
 
                     if wl.wifi_row.contains(x, y) {
                         let target = !status.wifi_enabled;
+                        show_switch!(wl.wifi_row, "Wi-Fi", if target { "Turning on..." } else { "Turning off..." }, target);
                         if !target && nd.tailscale_running {
                             sys::set_tailscale_enabled(false);
                         }
@@ -2925,7 +3050,9 @@ fn main() {
                     }
 
                     if wl.ssh_row.contains(x, y) {
-                        sys::set_ssh_enabled(!nd.ssh_running);
+                        let target = !nd.ssh_running;
+                        show_switch!(wl.ssh_row, "SSH server", if target { "Starting..." } else { "Stopping..." }, target);
+                        sys::set_ssh_enabled(target);
                         thread::sleep(Duration::from_millis(400));
                         net_details = Some(sys::read_net_details());
                         repaint_region!(sheet_band, RefreshMode::PartialGl16);
@@ -2934,18 +3061,7 @@ fn main() {
 
                     if wl.ts_row.contains(x, y) && (nd.tailscale_running || status.wifi_enabled) {
                         let target = !nd.tailscale_running;
-                        // Instant feedback while tailscaled starts/stops
-                        fb.fill_rect(wl.ts_row, PAPER);
-                        draw_switch_row(
-                            &mut fb,
-                            &fonts,
-                            wl.ts_row,
-                            "Tailscale",
-                            if target { "Starting tailnet..." } else { "Stopping tailnet..." },
-                            target,
-                            prefs.text_size.ui_scale(),
-                        );
-                        fb.flush(wl.ts_row, RefreshMode::FastDu);
+                        show_switch!(wl.ts_row, "Tailscale", if target { "Starting tailnet..." } else { "Stopping tailnet..." }, target);
                         sys::set_tailscale_enabled(target);
                         thread::sleep(Duration::from_millis(if target { 1500 } else { 500 }));
                         net_details = Some(sys::read_net_details());
@@ -3048,13 +3164,6 @@ fn main() {
                         continue;
                     }
 
-                    if layout.koreader_btn.contains(x, y) {
-                        touch.release_grab();
-                        sys::launch_koreader(None);
-                        after_koreader!();
-                        continue;
-                    }
-
                     if layout.stock_btn.contains(x, y) {
                         draw_action(&mut fb, &fonts, layout.stock_btn, "Restoring...", true, 27.0 * prefs.text_size.ui_scale());
                         fb.flush(layout.stock_btn, RefreshMode::FastDu);
@@ -3138,7 +3247,7 @@ fn main() {
                 }
 
                 // --- Hero card -> open recent book in KOReader ---
-                if layout.hero_card.contains(x, y) {
+                if layout.hero_card.contains(x, y) && recent.is_some() {
                     flash_tap_feedback(&mut fb, layout.hero_card);
                     touch.release_grab();
                     sys::launch_koreader(recent.as_ref().map(|b| b.path.as_path()));

@@ -13,7 +13,7 @@
 #   (kindle-ip and --ssh-key are optional if configured in local/kindle.env)
 #
 # Phases for --only:
-#   backup | firewall | debloat | kui | tailscale | splash | clock
+#   backup | firewall | debloat | kui | reader | tailscale | splash | clock
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -284,6 +284,25 @@ if want_phase kui; then
                 [ -f /var/tmp/stock-fb.dump.keep ] && mv -f /var/tmp/stock-fb.dump.keep /var/tmp/stock-fb.dump
                 pidof kui && cat /var/tmp/kui.log
             '
+        fi
+    fi
+    echo
+fi
+
+# --- Phase 4b: KOReader Reading Mode (a KOReader user patch; no rootfs changes) ---
+if want_phase reader; then
+    echo "--- Phase 4b: KOReader Reading Mode ---"
+    echo "  KOReader becomes reading-only: a small menu, no file browser or history, and"
+    echo "  closing a book returns to KUI. Create /mnt/us/KOREADER_FULL to switch it off."
+    if ask "Install the KOReader reading-mode patch?" "y"; then
+        if [ "$DRY_RUN" -eq 1 ]; then
+            echo "  [dry-run] Would upload koreader/patches/2-kui-reading-mode.lua and koreader/icons/kui.*.svg"
+        else
+            rsh 'mkdir -p /mnt/us/koreader/patches && cat > /mnt/us/koreader/patches/2-kui-reading-mode.lua && sync' \
+                < "$ROOT_DIR/koreader/patches/2-kui-reading-mode.lua"
+            tar -cf - -C "$ROOT_DIR/koreader/icons" $(cd "$ROOT_DIR/koreader/icons" && ls kui.*.svg) \
+                | rsh 'mkdir -p /mnt/us/koreader/icons && tar -xf - -C /mnt/us/koreader/icons && sync'
+            echo "  -> Installed; takes effect the next time KOReader opens a book."
         fi
     fi
     echo
