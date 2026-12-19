@@ -178,50 +178,30 @@ fn fields(line: &str) -> Vec<String> {
     out
 }
 
-/// lipc-hash-prop output: `{ bd_name = "Headphones", is_paired = (1) } { ... }`
+/// lipc-hash-prop output: a `Hash Index: 0` line per device, then one `key = value` line
+/// per field, with strings in quotes and numbers in brackets.
 fn parse_devices(text: &str) -> Vec<Device> {
-    let mut out = Vec::new();
-    let mut dev = Device::default();
-    let mut key = String::new();
-    let mut cur = String::new();
-    let mut quoted = false;
-    let mut in_hash = false;
-    let store = |key: &mut String, cur: &mut String, dev: &mut Device| {
-        let val = cur.trim().trim_matches(|c| matches!(c, '(' | ')')).trim().to_string();
+    let mut out: Vec<Device> = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.starts_with("Hash Index:") {
+            out.push(Device::default());
+            continue;
+        }
+        let (Some(dev), Some((key, val))) = (out.last_mut(), line.split_once('=')) else { continue };
+        let val = val.trim();
+        let text = val.strip_prefix('"').map_or(val, |v| v.strip_suffix('"').unwrap_or(v));
+        let set = val.trim_matches(|c| matches!(c, '(' | ')')).trim() == "1";
         match key.trim() {
-            "bd_name" => dev.name = val,
-            "bd_address" => dev.mac = val,
-            "is_paired" => dev.paired = val == "1",
-            "is_connected" => dev.connected = val == "1",
+            "bd_name" => dev.name = text.to_string(),
+            "bd_address" => dev.mac = text.to_string(),
+            "is_paired" => dev.paired = set,
+            "is_connected" => dev.connected = set,
             _ => {}
         }
-        key.clear();
-        cur.clear();
-    };
-    for c in text.chars() {
-        match c {
-            '"' => quoted = !quoted,
-            c if quoted => cur.push(c),
-            '{' => {
-                in_hash = true;
-                dev = Device::default();
-                key.clear();
-                cur.clear();
-            }
-            '=' if in_hash => key = std::mem::take(&mut cur),
-            ',' if in_hash => store(&mut key, &mut cur, &mut dev),
-            '}' if in_hash => {
-                store(&mut key, &mut cur, &mut dev);
-                in_hash = false;
-                if is_mac(&dev.mac) {
-                    if dev.name.trim().is_empty() {
-                        dev.name = dev.mac.clone();
-                    }
-                    out.push(std::mem::take(&mut dev));
-                }
-            }
-            c => cur.push(c),
-        }
+    }
+    out.retain(|d| is_mac(&d.mac));
+    for d in out.iter_mut().filter(|d| d.name.trim().is_empty()) {
+        d.name = d.mac.clone();
     }
     out
 }
@@ -527,16 +507,15 @@ mod tests {
 
     #[test]
     fn parses_hash_lists() {
-        let text = "{ bd_name = \"Ash's Buds, {Pro}\", bd_address = \"AA:BB:CC:DD:EE:0F\", is_paired = (1), is_connected = (0) } { is_connected = (1), bd_address = \"11:22:33:44:55:66\", bd_name = \"\" }\n";
+        let text = "Hash Index: 0\n\tbd_name = \"Ash's Buds = \"Pro\"\"\n\tbd_address = \"AA:BB:CC:DD:EE:0F\"\n\tis_connected = (0)\n\tis_paired = (1)\n\nHash Index: 1\n\tbd_name = \"\"\n\tbd_address = \"11:22:33:44:55:66\"\n\tis_connected = (1)\n\n";
         let d = parse_devices(text);
         assert_eq!(d.len(), 2);
-        assert_eq!(d[0].name, "Ash's Buds, {Pro}");
+        assert_eq!(d[0].name, "Ash's Buds = \"Pro\"");
         assert!(d[0].paired && !d[0].connected);
         assert_eq!(d[1].name, "11:22:33:44:55:66");
         assert!(d[1].connected);
         assert!(parse_devices("").is_empty());
-        assert!(parse_devices("{ }").is_empty());
-        assert!(parse_devices("{ bd_name = \"x\", bd_address = \"nope\" }").is_empty());
+        assert!(parse_devices("Hash Index: 0\n\tbd_name = \"x\"\n\tbd_address = \"nope\"\n").is_empty());
     }
 
     #[test]
@@ -582,6 +561,15 @@ mod tests {
         finish(Op::Off, false);
         finish(Op::On, true);
         finish(Op::Off, false);
+    }
+
+    /// On a Kindle with paired headphones: they are read from btfd. Changes nothing.
+    #[test]
+    #[ignore]
+    fn device_lists_paired() {
+        let snap = snapshot();
+        println!("{snap:?}");
+        assert!(!snap.devices.is_empty());
     }
 
     #[test]
