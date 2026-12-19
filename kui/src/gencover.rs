@@ -273,3 +273,26 @@ pub fn draw(fb: &mut Framebuffer, fonts: &Fonts, title: &str, author: &str, r: R
 
     fb.stroke_rounded_rect(r, 0, 1, INK);
 }
+
+/// The same book seen from the side: its cover's pattern behind a label with the title.
+pub fn draw_spine(fb: &mut Framebuffer, fonts: &Fonts, title: &str, author: &str, r: Rect) {
+    let st = style_for(title, author);
+    let (w, h) = (r.w as f32, r.h as f32);
+    for py in 0..r.h {
+        for px in 0..r.w {
+            let v = pattern_px(&st, px as f32 + 0.5, py as f32 + 0.5, w, h, 0.8);
+            fb.set_px(r.x + px, r.y + py, v);
+        }
+    }
+    let (bg, fg) = if st.label_ink { (INK, PAPER) } else { (PAPER, INK) };
+    let px = (w * 0.5).clamp(18.0, 32.0);
+    let need = Framebuffer::measure_text(&fonts.serif_bold, title, px, 0.0) + 28;
+    let label_h = need.clamp(r.h * 2 / 5, r.h - 56);
+    let label = Rect::new(r.x, r.y + if st.label_top { 24 } else { (r.h - label_h) / 2 }, r.w, label_h);
+    fb.fill_rect(label, bg);
+    fb.hline(label.x, label.y, label.w, 2, INK);
+    fb.hline(label.x, label.y + label.h - 2, label.w, 2, INK);
+    let start = label.y + 14 + (label_h - need).max(0) / 2;
+    fb.draw_text_down(&fonts.serif_bold, title, r.x + r.w / 2 - (px * 0.33) as i32, start, px, fg, label_h - 24);
+    fb.stroke_rounded_rect(r, 0, 2, INK);
+}

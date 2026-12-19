@@ -360,7 +360,12 @@ pub struct BookDetails {
 
 fn details_cache_path(book_path: &Path) -> PathBuf {
     let key = fnv1a_hex(&book_path.to_string_lossy());
-    Path::new(CACHE_DIR).join(format!("{key}.details"))
+    Path::new(CACHE_DIR).join(format!("{key}.about"))
+}
+
+/// The word count, if this book's details have been read before.
+pub fn cached_words(book_path: &Path) -> Option<u32> {
+    fs::read_to_string(details_cache_path(book_path)).ok()?.lines().next()?.trim().parse().ok()
 }
 
 /// Text content of an HTML fragment: tags dropped, common entities decoded, whitespace collapsed.
@@ -426,14 +431,19 @@ pub fn load_book_details(book_path: &Path) -> BookDetails {
     for i in 0..zip.len() {
         let Ok(mut entry) = zip.by_index(i) else { continue };
         let name = entry.name().to_ascii_lowercase();
-        if !(name.ends_with(".xhtml") || name.ends_with(".html") || name.ends_with(".htm")) || entry.size() > 16 * 1024 * 1024 {
+        let page = [".xhtml", ".html", ".htm", ".xml"].iter().any(|e| name.ends_with(e));
+        if !page || entry.size() > 16 * 1024 * 1024 {
             continue;
         }
         let mut html = String::new();
         if entry.read_to_string(&mut html).is_err() {
             continue;
         }
-        let body = html.find("<body").map_or(html.as_str(), |b| &html[b..]);
+        let body = match html.find("<body") {
+            Some(b) => &html[b..],
+            None if name.ends_with(".xml") => continue,
+            None => html.as_str(),
+        };
         words += html_text(body)
             .split_whitespace()
             .filter(|w| w.chars().any(|c| c.is_alphanumeric()))

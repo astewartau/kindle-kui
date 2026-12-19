@@ -2,14 +2,18 @@ mod bt;
 mod btsheet;
 mod covers;
 mod fb;
+mod game;
 mod gencover;
 mod input;
+mod pages;
 mod stats;
 mod sys;
 
 use btsheet::{BtTap, BtUi};
 use fb::{Fonts, Framebuffer, Rect, RefreshMode, SCREEN_H, SCREEN_W};
+use game::Game;
 use input::{TouchEvent, TouchInput};
+use pages::{Page, PageTap, Pages};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -74,6 +78,7 @@ enum Overlay {
     Settings,
     Stats,
     Details,
+    Page,
 }
 
 /// A book opened with a long press, with what the details sheet shows about it.
@@ -99,12 +104,18 @@ impl Details {
 struct ReadingView<'a> {
     stats: &'a ReadingStats,
     goal: u32,
+    daily: u32,
     details: Option<&'a Details>,
     bt: &'a BtUi,
+    game: &'a Game,
+    pages: &'a Pages,
+    quotes: &'a [Highlight],
+    chapter: Option<&'a sys::ChapterLeft>,
 }
 
 struct Layout {
     clock_rect: Rect,
+    ring_btn: Rect,
     light_btn: Rect,
     wifi_btn: Rect,
     bt_btn: Rect,
@@ -244,6 +255,9 @@ fn compute_layout(
     let bt_btn = Rect::new(wifi_btn.x - 14 - 76, 26, 76, 92);
     let light_btn = Rect::new(bt_btn.x - 14 - 76, 26, 76, 92);
 
+    // The day's goal ring, between the date and the light
+    let ring_btn = Rect::new(light_btn.x - 84, 26, 76, 92);
+
     // Lead story: the whole band opens the current book
     let hero_card = Rect::new(MARGIN, 208, CONTENT_W, 248);
     // "Your reading ›" at the right end of the Continue Reading rule opens the stats sheet
@@ -359,6 +373,7 @@ fn compute_layout(
         settings_btn,
         hero_card,
         stats_link,
+        ring_btn,
         sort_btn,
         view_list_btn,
         view_grid_btn,
@@ -563,8 +578,19 @@ fn draw_status_bar(
     let (weekday, day_month) = st.date_str.split_once('|').unwrap_or((st.date_str.as_str(), ""));
     let day_month = day_month.trim_start_matches('0');
     fb.draw_text(&fonts.serif, &weekday.to_uppercase(), tx + 46, 66, 21.0 * us, INK, 3.6, None);
-    fb.draw_text(&fonts.serif_italic, day_month, tx + 46, 102, 29.0 * us, SUBTLE, 0.0, None);
+    // A long month shortens rather than run into the goal ring
+    let room = layout.ring_btn.x - tx - 46;
+    let short: String = match day_month.split_once(' ') {
+        Some((d, m)) if Framebuffer::measure_text(&fonts.serif_italic, day_month, 29.0 * us, 0.0) > room => {
+            format!("{d} {}", m.chars().take(3).collect::<String>())
+        }
+        _ => day_month.to_string(),
+    };
+    fb.draw_text(&fonts.serif_italic, &short, tx + 46, 102, 29.0 * us, SUBTLE, 0.0, Some(room));
 
+    let ring = layout.ring_btn;
+    pages::draw_goal_ring(fb, ring.x + ring.w / 2, ring.y + ring.h / 2, 23, game::ring());
+    fb.fill_rect(Rect::new(layout.light_btn.x - 7, 48, 1, 48), HAIRLINE);
     draw_light_button(fb, layout.light_btn, overlay == Overlay::Light, st.brightness_lvl > 0);
     fb.fill_rect(Rect::new(layout.bt_btn.x - 7, 48, 1, 48), HAIRLINE);
     btsheet::draw_bt_button(fb, layout.bt_btn, overlay == Overlay::Bluetooth, st.bt_on);
@@ -689,7 +715,7 @@ fn draw_link_right(fb: &mut Framebuffer, fonts: &Fonts, r: Rect, label: &str, ba
     x
 }
 
-fn draw_hero_card(fb: &mut Framebuffer, fonts: &Fonts, layout: &Layout, recent: Option<&Book>, time_left: Option<u32>) {
+fn draw_hero_card(fb: &mut Framebuffer, fonts: &Fonts, layout: &Layout, recent: Option<&Book>, time_left: Option<u32>, target: Option<&str>) {
     let ts = layout.text_size;
     let us = ts.ui_scale();
     let link_x = draw_link_right(fb, fonts, layout.stats_link, "Your reading", 190, 23.0 * us);
@@ -749,6 +775,22 @@ fn draw_hero_card(fb: &mut Framebuffer, fonts: &Fonts, layout: &Layout, recent: 
     let cue_px = 26.0 * us;
     let cw = fb.draw_text(&fonts.serif_italic, cue, text_x, cue_y, cue_px, INK, 0.0, None);
     draw_chevron(fb, (cw + 16) as f32, (cue_y - (cue_px * 0.34) as i32) as f32, 7.5 * us, 1.0, 1.8, INK);
+    if let Some(t) = target {
+        let tx = cw + 44;
+        fb.fill_rect(Rect::new(tx - 10, cue_y - (cue_px * 0.74) as i32, 1, (cue_px * 0.9) as i32), HAIRLINE);
+        fb.draw_text(&fonts.serif, t, tx + 8, cue_y, 24.0 * us, SUBTLE, 0.0, Some(card.x + card.w - tx - 8));
+    }
+}
+
+/// Tonight's target: the end of this chapter, or what is left of today's goal.
+fn tonight(recent: Option<&Book>, rv: &ReadingView) -> Option<String> {
+    let book = recent.filter(|b| !b.is_finished())?;
+    if let Some(c) = rv.chapter.filter(|c| c.path == book.path && c.secs < 7200) {
+        let name = if c.title.chars().all(|c| c.is_ascii_digit()) { format!("Chapter {}", c.title) } else { c.title.clone() };
+        return Some(format!("{} to finish {name}", stats::fmt_dur(c.secs.max(60))));
+    }
+    let left = (rv.daily * 60).checked_sub(rv.stats.secs_on(rv.stats.today)).filter(|s| *s >= 60)?;
+    Some(format!("{} to today's goal", stats::fmt_dur(left)))
 }
 
 /// An action set as type, no box: bold for the main one (Done), italic otherwise.
@@ -1504,6 +1546,8 @@ struct StatsLayout {
     sheet: Rect,
     done: Rect,
     ring: Rect,
+    daily: Rect,
+    tiles: [Rect; 8],
     grid_x: i32,
     grid_y: i32,
 }
@@ -1513,12 +1557,15 @@ const HEAT_CELL: i32 = 38;
 const HEAT_GAP: i32 = 6;
 
 fn stats_layout() -> StatsLayout {
-    let sheet = Rect::new(MARGIN, 226, CONTENT_W, 1064);
+    let sheet = Rect::new(MARGIN, 226, CONTENT_W, 1318);
     let done = Rect::new(sheet.x + sheet.w - 156, sheet.y + 24, 116, 52);
     let grid_x = sheet.x + sheet.w - 40 - (HEAT_WEEKS as i32 * (HEAT_CELL + HEAT_GAP) - HEAT_GAP);
     let grid_y = sheet.y + 352;
     let ring = Rect::new(sheet.x + 40, sheet.y + 784, 420, 232);
-    StatsLayout { sheet, done, ring, grid_x, grid_y }
+    let daily = Rect::new(sheet.x + 30, sheet.y + 92, (sheet.w - 80) / 3, 150);
+    let tw = (sheet.w - 80) / 4;
+    let tiles = std::array::from_fn(|i| Rect::new(sheet.x + 40 + (i as i32 % 4) * tw, sheet.y + 1048 + (i as i32 / 4) * 126, tw, 126));
+    StatsLayout { sheet, done, ring, daily, tiles, grid_x, grid_y }
 }
 
 /// Grey for a day's reading time: paper for none, ink for an hour or more.
@@ -1567,24 +1614,29 @@ fn draw_stats_sheet(fb: &mut Framebuffer, fonts: &Fonts, layout: &Layout, rv: &R
     draw_action(fb, fonts, sl.done, "Done", true, 27.0 * us);
 
     // Three figures across, divided by hairlines
-    let streak = st.streak();
-    let figures = [
-        (streak.to_string(), if streak == 1 { "day streak" } else { "day streak" }),
-        (stats::fmt_hours(st.this_week_secs()), "this week"),
-        (stats::fmt_hours(st.this_year_secs()), "this year"),
-    ];
+    let streak = &rv.game.streak;
     let col_w = w / 3;
+    let today = st.secs_on(st.today);
+    pages::draw_goal_ring(fb, x + 62, sh.y + 164, 56, today as f32 / (rv.daily * 60) as f32);
+    let dx = x + 140;
+    fb.draw_text(&fonts.serif_bold, &stats::fmt_hours(today), dx, sh.y + 158, 38.0 * us, INK, 0.0, Some(col_w - 144));
+    fb.draw_text(&fonts.serif_italic, &format!("of {} today", stats::fmt_dur(rv.daily * 60)), dx, sh.y + 194, 23.0 * us, SUBTLE, 0.0, None);
+    fb.draw_text(&fonts.serif_italic, "Tap to change", dx, sh.y + 226, 20.0 * us, MUTED, 0.0, None);
+    let figures = [(streak.days.to_string(), "day streak"), (stats::fmt_hours(st.this_week_secs()), "this week")];
     for (i, (big, cap)) in figures.iter().enumerate() {
-        let cx = x + i as i32 * col_w;
-        if i > 0 {
-            fb.fill_rect(Rect::new(cx - 1, sh.y + 104, 1, 120), HAIRLINE);
-        }
+        let cx = x + (i as i32 + 1) * col_w;
+        fb.fill_rect(Rect::new(cx - 1, sh.y + 104, 1, 120), HAIRLINE);
         let r = Rect::new(cx, sh.y + 104, col_w, 80);
         fb.draw_text_centered(&fonts.serif_bold, big, r, 62.0, INK, 0.0);
         let cw = caps_width(fonts, cap, 19.0 * us);
         draw_caps(fb, fonts, cap, cx + (col_w - cw) / 2, sh.y + 218, 19.0 * us, MUTED);
     }
     fb.hline(x, sh.y + 252, w, 1, HAIRLINE);
+
+    // Saved bookmarks: filled ribbons beside the streak
+    for i in 0..game::MAX_BOOKMARKS as i32 {
+        pages::draw_ribbon(fb, x + 2 * col_w - 36, sh.y + 104 + i * 42, 20, 34, i < streak.bookmarks as i32);
+    }
 
     // Heatmap: one column per week (Monday on top), today in the last column
     draw_caps(fb, fonts, &format!("Last {HEAT_WEEKS} weeks"), x, sh.y + 300, 19.0 * us, MUTED);
@@ -1612,6 +1664,9 @@ fn draw_stats_sheet(fb: &mut Framebuffer, fonts: &Fonts, layout: &Layout, rv: &R
             if tone == PAPER {
                 fb.stroke_rounded_rect(r, 3, 1, HAIRLINE);
             }
+            if streak.covered.contains(&day) {
+                pages::draw_ribbon(fb, r.x + 12, r.y + 7, 14, 24, true);
+            }
             if day == st.today {
                 fb.stroke_rounded_rect(Rect::new(r.x - 4, r.y - 4, r.w + 8, r.h + 8), 4, 3, INK);
             }
@@ -1620,8 +1675,15 @@ fn draw_stats_sheet(fb: &mut Framebuffer, fonts: &Fonts, layout: &Layout, rv: &R
     for (row, name) in [(0, "Mon"), (2, "Wed"), (4, "Fri"), (6, "Sun")] {
         fb.draw_text(&fonts.serif_italic, name, x, sl.grid_y + row * step + 28, 20.0 * us, MUTED, 0.0, None);
     }
-    // Legend under the grid, right-aligned
+    // Legend under the grid, right-aligned, with the bookmarks explained to its left
     let ly = sl.grid_y + 7 * step + 34;
+    let days = |n: u32| if n == 1 { "1 day".to_string() } else { format!("{n} days") };
+    let note = match streak.bookmarks {
+        0 => format!("A bookmark covers a missed day. Next in {} of reading", days(streak.next_in)),
+        1 => "1 bookmark saved, for a missed day".to_string(),
+        n => format!("{n} bookmarks saved, for missed days"),
+    };
+    fb.draw_text(&fonts.serif_italic, &note, x, ly, 21.0 * us, MUTED, 0.0, Some(700));
     let tones = [PAPER, 204, 136, 68, INK];
     let lx_end = sh.x + sh.w - 40;
     let more_w = Framebuffer::measure_text(&fonts.serif_italic, "1 h+", 21.0 * us, 0.0);
@@ -1661,7 +1723,7 @@ fn draw_stats_sheet(fb: &mut Framebuffer, fonts: &Fonts, layout: &Layout, rv: &R
     let fw = sh.x + sh.w - 40 - fx;
     draw_caps(fb, fonts, "Finished this year", fx, ring.y + 24, 19.0 * us, MUTED);
     if done.is_empty() {
-        fb.draw_text(&fonts.serif_italic, "Nothing yet. Finish a book, or long-press one to mark it.", fx, ring.y + 74, 24.0 * us, MUTED, 0.0, Some(fw));
+        fb.draw_text(&fonts.serif_italic, "Nothing yet.", fx, ring.y + 74, 24.0 * us, MUTED, 0.0, Some(fw));
     }
     for (i, b) in done.iter().take(5).enumerate() {
         let by = ring.y + 72 + i as i32 * 42;
@@ -1671,11 +1733,16 @@ fn draw_stats_sheet(fb: &mut Framebuffer, fonts: &Fonts, layout: &Layout, rv: &R
         fb.draw_text(&fonts.serif, &b.title, fx, by, 26.0 * us, INK, 0.0, Some(fw - dw - 20));
     }
 
-    // Pace, from every book KOReader has timed
-    if let Some(pph) = st.pages_per_hour() {
-        fb.hline(x, sh.y + sh.h - 82, w, 1, HAIRLINE);
-        let pace = format!("Your pace: about {pph} pages an hour, as KOReader counts pages");
-        fb.draw_text(&fonts.serif_italic, &pace, x, sh.y + sh.h - 36, 24.0 * us, SUBTLE, 0.0, Some(w));
+    // The other pages, two rows of four
+    for (t, page) in sl.tiles.iter().zip(pages::TILES) {
+        if t.x == x {
+            fb.hline(x, t.y, w, 1, HAIRLINE);
+        } else {
+            fb.fill_rect(Rect::new(t.x, t.y + 24, 1, t.h - 48), HAIRLINE);
+        }
+        let (name, sub) = pages::tile_text(page, rv);
+        fb.draw_text_centered(&fonts.serif_bold, name, Rect::new(t.x, t.y + 18, t.w, 48), 28.0 * us, INK, 0.0);
+        fb.draw_text_centered(&fonts.serif_italic, &sub, Rect::new(t.x, t.y + 64, t.w, 40), 23.0 * us, MUTED, 0.0);
     }
 }
 
@@ -1848,7 +1915,7 @@ fn render_all(
     let total = books.len() + recent.is_some() as usize;
     draw_status_bar(fb, fonts, layout, st, overlay);
     let time_left = recent.filter(|b| !b.is_finished()).and_then(|b| rv.stats.secs_left(b));
-    draw_hero_card(fb, fonts, layout, recent, time_left);
+    draw_hero_card(fb, fonts, layout, recent, time_left, tonight(recent, rv).as_deref());
     draw_library(fb, fonts, layout, books, recent, total, page, sort, view);
     draw_footer(fb, fonts, layout, quote, quote_pos, books, recent, view);
     match overlay {
@@ -1863,7 +1930,16 @@ fn render_all(
         Overlay::Settings => draw_settings_sheet(fb, fonts, layout, sleep_wallpapers),
         Overlay::Stats => draw_stats_sheet(fb, fonts, layout, rv, books, recent),
         Overlay::Details => draw_details_sheet(fb, fonts, layout, rv),
+        Overlay::Page => {
+            let all: Vec<&Book> = books.iter().chain(recent).collect();
+            pages::draw(fb, fonts, layout, rv, &all);
+        }
     }
+}
+
+/// The next goal up, back to the smallest after the largest.
+fn next_step(steps: &[u32], now: u32) -> u32 {
+    steps.iter().copied().find(|s| *s > now).unwrap_or(steps[0])
 }
 
 fn bar_tap_lvl(bar: Rect, x: i32) -> i32 {
@@ -1906,6 +1982,14 @@ fn prewarm_covers(recent: Option<&Book>, books: &[Book], ts: TextSize) {
                 return;
             }
             let _ = covers::load_cover(p, gw, gh);
+            thread::sleep(Duration::from_millis(15));
+        }
+        // Word counts, for spine widths and page counts; each book is read once
+        for p in &book_paths {
+            if !RUNNING.load(Ordering::SeqCst) {
+                return;
+            }
+            let _ = covers::load_book_details(p);
             thread::sleep(Duration::from_millis(15));
         }
     });
@@ -2118,6 +2202,42 @@ fn sample_quotes() -> Vec<Highlight> {
     ]
 }
 
+/// The simulator's rewards: its finished books, plus some finished long ago.
+fn sample_game(st: &ReadingStats, books: &[Book], recent: Option<&Book>, quotes: &[Highlight]) -> (Game, Vec<Highlight>) {
+    let all: Vec<&Book> = books.iter().chain(recent).collect();
+    let mut ledger = Vec::new();
+    for (i, (title, author, pages)) in [
+        ("Emma", "Jane Austen", 474),
+        ("The Time Machine", "H. G. Wells", 118),
+        ("Middlemarch", "George Eliot", 880),
+        ("Dracula", "Bram Stoker", 418),
+        ("The Yellow Wallpaper", "Charlotte Perkins Gilman", 64),
+        ("Frankenstein", "Mary Shelley", 280),
+        ("Moby-Dick", "Herman Melville", 654),
+        ("Persuasion", "Jane Austen", 249),
+        ("The War of the Worlds", "H. G. Wells", 192),
+        ("Jane Eyre", "Charlotte Bront\u{eb}", 532),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ledger.push(game::Finished {
+            key: format!("{title}.epub"),
+            title: title.into(),
+            author: author.into(),
+            pages,
+            day: st.today - 330 + i as i64 * 24,
+            ..Default::default()
+        });
+    }
+    game::sync_ledger(&mut ledger, all.iter().copied(), st);
+    let mut quotes = quotes.to_vec();
+    if let Some(b) = all.iter().find(|b| b.is_finished()) {
+        quotes.push(Highlight { text: "Only in silence the word, only in dark the light, only in dying life.".into(), path: b.path.clone(), ..quotes[0].clone() });
+    }
+    (Game::build(st, &all, ledger, &[st.today - 1], 30), quotes)
+}
+
 fn run_preview(out_dir: &str) {
     let dir = std::path::Path::new(out_dir);
     let _ = std::fs::create_dir_all(dir);
@@ -2131,7 +2251,12 @@ fn run_preview(out_dir: &str) {
     let qpos = Some((0, quotes.len()));
     let reading = stats::sample();
     let mut bt = BtUi::new(true);
-    let rv = ReadingView { stats: &reading, goal: 12, details: None, bt: &bt };
+    let (game, quotes_all) = sample_game(&reading, &books, recent.as_ref(), &quotes);
+    let mut pages = Pages::new();
+    let chapter = recent.as_ref().map(|b| sys::ChapterLeft { path: b.path.clone(), title: "Part 4".into(), secs: 780 });
+    let rv = ReadingView {
+        stats: &reading, goal: 12, daily: 30, details: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: chapter.as_ref(),
+    };
 
     let l_list = compute_layout(books.len(), 0, ViewMode::List, true, TextSize::Large);
     render_all(&mut fb, &fonts, &l_list, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::None, None, Some(quote), qpos, false, &rv);
@@ -2179,19 +2304,81 @@ fn run_preview(out_dir: &str) {
         description: Some("Ged was the greatest sorcerer in Earthsea, but in his youth he was the reckless Sparrowhawk. In his hunger for power and knowledge, he tampered with long-held secrets and loosed a terrible shadow upon the world. This is the tale of his testing, how he mastered the mighty words of power, tamed an ancient dragon, and crossed death's threshold to restore the balance.".to_string()),
         words: Some(59_310),
     };
-    let rv_d = ReadingView { stats: &reading, goal: 12, details: Some(&details), bt: &bt };
+    let rv_d = ReadingView { details: Some(&details), ..rv };
     render_all(&mut fb, &fonts, &l_list, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Details, None, Some(quote), qpos, false, &rv_d);
     fb.save_png(&dir.join("12-book-details.png")).expect("save details");
+
+    let all: Vec<&Book> = books.iter().chain(recent.as_ref()).collect();
+    pages.draw_card(&all, &reading, &game.paths);
+    pages.finish = game.ledger.iter().find(|f| f.title == "A Wizard of Earthsea").map(|f| f.key.clone());
+    let names = ["15-shelf", "16-garden", "17-stamps", "18-bingo", "19-series", "20-year", "21-month", "22-pick", "23-finished"];
+    for (page, name) in pages::TILES.into_iter().chain([Page::Finish]).zip(names) {
+        pages.open(page);
+        let rv_p = ReadingView {
+            stats: &reading, goal: 12, daily: 30, details: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: None,
+        };
+        render_all(&mut fb, &fonts, &l_xl, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Page, None, Some(quote), qpos, false, &rv_p);
+        fb.save_png(&dir.join(format!("{name}.png"))).expect("save page");
+    }
 
     bt.preview_pairing();
     let st_bt = SysStatus { bt_on: true, ..status.clone() };
     for (ts, name) in [(TextSize::Large, "13-bluetooth-sheet.png"), (TextSize::ExtraLarge, "14-bluetooth-extra-large.png")] {
         let l = compute_layout(books.len(), 0, ViewMode::List, true, ts);
-        let rv_b = ReadingView { stats: &reading, goal: 12, details: None, bt: &bt };
+        let rv_b = ReadingView {
+            stats: &reading, goal: 12, daily: 30, details: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: None,
+        };
         render_all(&mut fb, &fonts, &l, &st_bt, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Bluetooth, None, Some(quote), qpos, false, &rv_b);
         fb.save_png(&dir.join(name)).expect("save bluetooth");
     }
-    println!("Wrote 14 preview PNGs to {out_dir}");
+    println!("Wrote 23 preview PNGs to {out_dir}");
+}
+
+/// The reading pages drawn from this machine's own library and reading log, changing neither.
+/// On the Kindle: `kui --preview-live /var/tmp/pages`.
+fn run_preview_live(out_dir: &str) {
+    let dir = std::path::Path::new(out_dir);
+    let _ = std::fs::create_dir_all(dir);
+    let fonts = Fonts::load().expect("failed to load fonts");
+    let mut fb = Framebuffer::new_virtual();
+    let prefs = sys::load_prefs();
+    let (books, recent) = reload_books(prefs.sort);
+    let all: Vec<&Book> = books.iter().chain(recent.as_ref()).collect();
+    for b in &all {
+        let _ = covers::load_book_details(&b.path);
+    }
+    let reading = stats::load();
+    let status = sys::read_status();
+    let quotes = sys::all_highlights(all.iter().copied());
+    let mut ledger = game::load_ledger();
+    game::sync_ledger(&mut ledger, all.iter().copied(), &reading);
+    let game = Game::build(&reading, &all, ledger, &sys::highlight_days(all.iter().copied()), prefs.daily_goal);
+    let chapter = sys::read_chapter_left();
+    let bt = BtUi::new(false);
+    let mut pages = Pages::new();
+    pages.draw_card(&all, &reading, &game.paths);
+    pages.finish = game.ledger.last().map(|f| f.key.clone());
+    let layout = compute_layout(books.len(), 0, ViewMode::List, !quotes.is_empty(), prefs.text_size);
+    let shots = [(Overlay::None, "home"), (Overlay::Stats, "reading")]
+        .map(|(o, n)| (o, Page::Shelf, n.to_string()))
+        .into_iter()
+        .chain(pages::TILES.into_iter().chain([Page::Finish]).map(|p| (Overlay::Page, p, format!("{p:?}").to_lowercase())));
+    for (overlay, page, name) in shots {
+        pages.open(page);
+        let rv = ReadingView {
+            stats: &reading,
+            goal: prefs.yearly_goal,
+            daily: prefs.daily_goal,
+            details: None,
+            bt: &bt,
+            game: &game,
+            pages: &pages,
+            quotes: &quotes,
+            chapter: chapter.as_ref(),
+        };
+        render_all(&mut fb, &fonts, &layout, &status, &books, recent.as_ref(), 0, prefs.sort, ViewMode::List, overlay, None, quotes.first(), Some((0, quotes.len())), false, &rv);
+        fb.save_png(&dir.join(format!("{name}.png"))).expect("save page");
+    }
 }
 
 fn run_sim_pipe(frame_path: &str) {
@@ -2218,6 +2405,17 @@ fn run_sim_pipe(frame_path: &str) {
     let mut goal: u32 = 12;
     let mut bt = BtUi::new(true);
     let mut details: Option<Details> = None;
+    let mut daily: u32 = 30;
+    let (mut game, quotes_all) = sample_game(&reading, &books, recent.as_ref(), &quotes);
+    let mut pages = Pages::new();
+    let chapter = recent.as_ref().map(|b| sys::ChapterLeft { path: b.path.clone(), title: "Part 4".into(), secs: 780 });
+    macro_rules! sim_view {
+        () => {
+            ReadingView {
+                stats: &reading, goal, daily, details: details.as_ref(), bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: chapter.as_ref(),
+            }
+        };
+    }
     let has_q = !quotes.is_empty();
     let mut layout = compute_layout(books.len(), page, view, has_q, text_size);
 
@@ -2227,7 +2425,7 @@ fn run_sim_pipe(frame_path: &str) {
         let _ = io::stdout().flush();
     };
 
-    render_all(&mut fb, &fonts, &layout, &status, &books, recent.as_ref(), page, sort, view, overlay, Some(&net), quotes.get(quote_idx), Some((quote_idx, quotes.len())), sleep_wallpapers, &ReadingView { stats: &reading, goal, details: details.as_ref(), bt: &bt });
+    render_all(&mut fb, &fonts, &layout, &status, &books, recent.as_ref(), page, sort, view, overlay, Some(&net), quotes.get(quote_idx), Some((quote_idx, quotes.len())), sleep_wallpapers, &sim_view!());
     emit(&fb);
 
     let stdin = io::stdin();
@@ -2236,7 +2434,7 @@ fn run_sim_pipe(frame_path: &str) {
         if parts.is_empty() {
             continue;
         }
-        let pages = page_count(books.len(), view, has_q, text_size);
+        let n_pages = page_count(books.len(), view, has_q, text_size);
         match parts[0] {
             "QUIT" => break,
             "RECOVERY" => {
@@ -2247,10 +2445,16 @@ fn run_sim_pipe(frame_path: &str) {
                 asleep = false;
                 recovery = false;
             }
+            "SWIPE_LEFT" if overlay == Overlay::Page && !asleep => {
+                pages.swipe(true);
+            }
             "SWIPE_LEFT" => {
-                if !asleep && !recovery && overlay == Overlay::None && page + 1 < pages {
+                if !asleep && !recovery && overlay == Overlay::None && page + 1 < n_pages {
                     page += 1;
                 }
+            }
+            "SWIPE_RIGHT" if overlay == Overlay::Page && !asleep => {
+                pages.swipe(false);
             }
             "SWIPE_RIGHT" => {
                 if !asleep && !recovery && overlay == Overlay::None && page > 0 {
@@ -2280,7 +2484,7 @@ fn run_sim_pipe(frame_path: &str) {
                     if b_restart.contains(x, y) || b_stock.contains(x, y) || b_reboot.contains(x, y) {
                         recovery = false;
                     }
-                } else if layout.bt_btn.contains(x, y) && !matches!(overlay, Overlay::Stats | Overlay::Details) {
+                } else if layout.bt_btn.contains(x, y) && !matches!(overlay, Overlay::Stats | Overlay::Details | Overlay::Page) {
                     overlay = if overlay == Overlay::Bluetooth { Overlay::None } else { Overlay::Bluetooth };
                 } else if overlay == Overlay::Bluetooth {
                     if layout.light_btn.contains(x, y) {
@@ -2296,9 +2500,37 @@ fn run_sim_pipe(frame_path: &str) {
                 } else if overlay == Overlay::Stats {
                     let sl = stats_layout();
                     if sl.ring.contains(x, y) {
-                        goal = sys::GOAL_STEPS.iter().copied().find(|&g| g > goal).unwrap_or(sys::GOAL_STEPS[0]);
+                        goal = next_step(&sys::GOAL_STEPS, goal);
+                    } else if sl.daily.contains(x, y) {
+                        daily = next_step(&sys::DAILY_STEPS, daily);
+                        game::set_ring(&reading, daily);
+                    } else if let Some(i) = sl.tiles.iter().position(|r| r.contains(x, y)) {
+                        pages.open(pages::TILES[i]);
+                        if pages.page == Page::Pick {
+                            let all: Vec<&Book> = books.iter().chain(recent.as_ref()).collect();
+                            pages.draw_card(&all, &reading, &game.paths);
+                        }
+                        overlay = Overlay::Page;
                     } else if sl.done.contains(x, y) || layout.stats_link.contains(x, y) || !sl.sheet.contains(x, y) {
                         overlay = Overlay::None;
+                    }
+                } else if overlay == Overlay::Page {
+                    let mut pg = std::mem::replace(&mut pages, Pages::new());
+                    let hit = pg.tap(x, y, &sim_view!());
+                    pages = pg;
+                    match hit {
+                        PageTap::Back => overlay = Overlay::Stats,
+                        PageTap::Close | PageTap::Open(_) => overlay = Overlay::None,
+                        PageTap::DrawAgain => {
+                            let all: Vec<&Book> = books.iter().chain(recent.as_ref()).collect();
+                            pages.draw_card(&all, &reading, &game.paths);
+                        }
+                        PageTap::NextQuote => {
+                            if let Some(f) = game.ledger.iter_mut().find(|f| Some(&f.key) == pages.finish.as_ref()) {
+                                f.quote += 1;
+                            }
+                        }
+                        PageTap::Ignored | PageTap::Changed => {}
                     }
                 } else if overlay == Overlay::Details {
                     let dl = details_layout();
@@ -2387,7 +2619,7 @@ fn run_sim_pipe(frame_path: &str) {
                     } else if layout.settings_done.contains(x, y) || layout.settings_btn.contains(x, y) || !layout.settings_sheet.contains(x, y) {
                         overlay = Overlay::None;
                     }
-                } else if layout.stats_link.contains(x, y) {
+                } else if layout.stats_link.contains(x, y) || layout.ring_btn.contains(x, y) {
                     overlay = Overlay::Stats;
                 } else if layout.wifi_btn.contains(x, y) {
                     overlay = Overlay::Wifi;
@@ -2407,7 +2639,7 @@ fn run_sim_pipe(frame_path: &str) {
                     page = 0;
                 } else if layout.prev_btn.map_or(false, |r| r.contains(x, y)) && page > 0 {
                     page -= 1;
-                } else if layout.next_btn.map_or(false, |r| r.contains(x, y)) && page + 1 < pages {
+                } else if layout.next_btn.map_or(false, |r| r.contains(x, y)) && page + 1 < n_pages {
                     page += 1;
                 } else if has_q && layout.quote_header_rect.contains(x, y) {
                     quote_idx = (quote_idx + 1) % quotes.len();
@@ -2427,7 +2659,7 @@ fn run_sim_pipe(frame_path: &str) {
             ];
             draw_recovery_screen(&mut fb, &fonts, 101, &sample_logs);
         } else {
-            render_all(&mut fb, &fonts, &layout, &status, &books, recent.as_ref(), page, sort, view, overlay, Some(&net), quotes.get(quote_idx), Some((quote_idx, quotes.len())), sleep_wallpapers, &ReadingView { stats: &reading, goal, details: details.as_ref(), bt: &bt });
+            render_all(&mut fb, &fonts, &layout, &status, &books, recent.as_ref(), page, sort, view, overlay, Some(&net), quotes.get(quote_idx), Some((quote_idx, quotes.len())), sleep_wallpapers, &sim_view!());
         }
         emit(&fb);
     }
@@ -2529,6 +2761,10 @@ fn main() {
         run_preview(&args[2]);
         return;
     }
+    if args.len() >= 3 && args[1] == "--preview-live" {
+        run_preview_live(&args[2]);
+        return;
+    }
     if args.len() >= 3 && args[1] == "--sim-pipe" {
         run_sim_pipe(&args[2]);
         return;
@@ -2562,6 +2798,56 @@ fn main() {
     let mut bt = BtUi::new(false);
     bt.snap.on = status.bt_on;
 
+    let mut ledger = game::load_ledger();
+    let mut pages = Pages::new();
+    let mut chapter;
+    let mut game;
+
+    macro_rules! view_of {
+        () => {
+            ReadingView {
+                stats: &reading,
+                goal: prefs.yearly_goal,
+                daily: prefs.daily_goal,
+                details: details.as_ref(),
+                bt: &bt,
+                game: &game,
+                pages: &pages,
+                quotes: &highlights,
+                chapter: chapter.as_ref(),
+            }
+        };
+    }
+    // Work everything out again after the books, the reading log or the goal changed.
+    // Gives the key of a book finished since last time.
+    macro_rules! refresh_game {
+        () => {{
+            let all: Vec<&Book> = books.iter().chain(recent.iter()).collect();
+            let (changed, added) = game::sync_ledger(&mut ledger, all.iter().copied(), &reading);
+            if changed {
+                game::save_ledger(&ledger);
+            }
+            let marks = sys::highlight_days(all.iter().copied());
+            game = Game::build(&reading, &all, ledger.clone(), &marks, prefs.daily_goal);
+            chapter = sys::read_chapter_left();
+            sys::write_today(reading.today, reading.secs_on(reading.today), prefs.daily_goal);
+            added
+        }};
+    }
+    // Show a finished book's page, if KOReader timed any of it
+    macro_rules! celebrate {
+        ($added:expr) => {{
+            let key: Option<String> = $added;
+            let timed = key.as_ref().and_then(|k| ledger.iter().find(|f| f.key == *k)).map_or(false, |f| f.stat(&reading).is_some());
+            if timed {
+                pages.finish = key;
+                pages.open(Page::Finish);
+                overlay = Overlay::Page;
+            }
+            timed
+        }};
+    }
+
     macro_rules! cur_quote {
         () => {
             highlights.get(quote_idx)
@@ -2589,7 +2875,7 @@ fn main() {
                 cur_quote!(),
                 cur_qpos!(),
                 prefs.sleep_wallpapers,
-                &ReadingView { stats: &reading, goal: prefs.yearly_goal, details: details.as_ref(), bt: &bt },
+                &view_of!(),
             );
             fb.flush_full($mode);
         }};
@@ -2611,7 +2897,7 @@ fn main() {
                 cur_quote!(),
                 cur_qpos!(),
                 prefs.sleep_wallpapers,
-                &ReadingView { stats: &reading, goal: prefs.yearly_goal, details: details.as_ref(), bt: &bt },
+                &view_of!(),
             );
             fb.flush($rect, $mode);
         }};
@@ -2632,6 +2918,8 @@ fn main() {
             page = page.min(page_count(books.len(), view, hq, prefs.text_size).saturating_sub(1));
             layout = compute_layout(books.len(), page, view, hq, prefs.text_size);
             overlay = Overlay::None;
+            let added = refresh_game!();
+            celebrate!(added);
             repaint!(RefreshMode::FullGc16);
             prewarm_covers(recent.as_ref(), &books, prefs.text_size);
         }};
@@ -2649,6 +2937,7 @@ fn main() {
         }};
     }
 
+    refresh_game!();
     repaint!(RefreshMode::FullGc16);
     prewarm_covers(recent.as_ref(), &books, prefs.text_size);
 
@@ -2676,6 +2965,7 @@ fn main() {
             highlights = sys::all_highlights(books.iter().chain(recent.iter()));
             quote_idx = sys::daily_highlight_index(highlights.len());
             layout = compute_layout(books.len(), page, view, !highlights.is_empty(), prefs.text_size);
+            refresh_game!();
             repaint!(RefreshMode::FullGc16);
         }};
     }
@@ -2754,6 +3044,11 @@ fn main() {
                 }
                 clock_due = Instant::now() + Duration::from_millis(next_clock_timeout_ms(false) as u64);
                 let mut next_status = sys::read_status();
+                let ring_before = game::ring();
+                if stats::log_listening_minute() || next_status.date_str != status.date_str {
+                    reading = stats::load();
+                    refresh_game!();
+                }
                 if bt.busy() || bt_open {
                     next_status.bt_on = bt.snap.on;
                 } else {
@@ -2765,6 +3060,7 @@ fn main() {
                     || next_status.lan_ip != status.lan_ip
                     || next_status.wifi_enabled != status.wifi_enabled
                     || next_status.bt_on != status.bt_on
+                    || game::ring() != ring_before
                 {
                     status = next_status;
                     if overlay == Overlay::None {
@@ -2774,6 +3070,12 @@ fn main() {
                 }
             }
             Ok(TouchEvent::SwipeLeft { y }) => {
+                if overlay == Overlay::Page && !was_asleep {
+                    if pages.swipe(true) {
+                        repaint!(RefreshMode::PartialGl16);
+                    }
+                    continue;
+                }
                 let hq = !highlights.is_empty();
                 if overlay != Overlay::None || y < LIB_TOP || y > lib_bottom(hq) {
                     continue;
@@ -2784,6 +3086,12 @@ fn main() {
                 }
             }
             Ok(TouchEvent::SwipeRight { y }) => {
+                if overlay == Overlay::Page && !was_asleep {
+                    if pages.swipe(false) {
+                        repaint!(RefreshMode::PartialGl16);
+                    }
+                    continue;
+                }
                 let hq = !highlights.is_empty();
                 if overlay != Overlay::None || y < LIB_TOP || y > lib_bottom(hq) {
                     continue;
@@ -2809,17 +3117,63 @@ fn main() {
                 if overlay == Overlay::Stats {
                     let sl = stats_layout();
                     if sl.ring.contains(x, y) {
-                        prefs.yearly_goal = sys::GOAL_STEPS
-                            .iter()
-                            .copied()
-                            .find(|&g| g > prefs.yearly_goal)
-                            .unwrap_or(sys::GOAL_STEPS[0]);
+                        prefs.yearly_goal = next_step(&sys::GOAL_STEPS, prefs.yearly_goal);
                         sys::save_prefs(&prefs);
                         repaint_region!(sl.ring, RefreshMode::PartialGl16);
+                    } else if sl.daily.contains(x, y) {
+                        prefs.daily_goal = next_step(&sys::DAILY_STEPS, prefs.daily_goal);
+                        sys::save_prefs(&prefs);
+                        refresh_game!();
+                        repaint!(RefreshMode::PartialGl16);
+                    } else if let Some(i) = sl.tiles.iter().position(|r| r.contains(x, y)) {
+                        flash_tap_feedback(&mut fb, sl.tiles[i]);
+                        pages.open(pages::TILES[i]);
+                        if pages.page == Page::Pick {
+                            let all: Vec<&Book> = books.iter().chain(recent.iter()).collect();
+                            pages.draw_card(&all, &reading, &game.paths);
+                        }
+                        overlay = Overlay::Page;
+                        repaint!(RefreshMode::PartialGl16);
                     } else if sl.done.contains(x, y) || layout.stats_link.contains(x, y) || !sl.sheet.contains(x, y) {
                         overlay = Overlay::None;
                         repaint!(RefreshMode::PartialGl16);
                     }
+                    continue;
+                }
+
+                // --- Overlay: one of the pages behind Your reading ---
+                if overlay == Overlay::Page {
+                    let mut pg = std::mem::replace(&mut pages, Pages::new());
+                    let hit = pg.tap(x, y, &view_of!());
+                    pages = pg;
+                    match hit {
+                        PageTap::Ignored => continue,
+                        PageTap::Changed => {}
+                        PageTap::Back => overlay = Overlay::Stats,
+                        PageTap::Close => overlay = Overlay::None,
+                        PageTap::Open(path) => {
+                            touch.release_grab();
+                            sys::launch_koreader(Some(&path));
+                            after_koreader!();
+                            continue;
+                        }
+                        PageTap::DrawAgain => {
+                            let all: Vec<&Book> = books.iter().chain(recent.iter()).collect();
+                            pages.draw_card(&all, &reading, &game.paths);
+                        }
+                        PageTap::NextQuote => {
+                            if let Some(f) = ledger.iter_mut().find(|f| Some(&f.key) == pages.finish.as_ref()) {
+                                let n = pages::finish_quotes(f, &highlights).len();
+                                if n < 2 {
+                                    continue;
+                                }
+                                f.quote = (f.quote + 1) % n;
+                                game::save_ledger(&ledger);
+                                game.ledger = ledger.clone();
+                            }
+                        }
+                    }
+                    repaint!(RefreshMode::PartialGl16);
                     continue;
                 }
 
@@ -2854,6 +3208,10 @@ fn main() {
                         d.confirm_remove = false;
                         let hq = !highlights.is_empty();
                         layout = compute_layout(books.len(), page, view, hq, prefs.text_size);
+                        let added = refresh_game!();
+                        if celebrate!(added) {
+                            details = None;
+                        }
                         repaint!(RefreshMode::PartialGl16);
                         continue;
                     }
@@ -2876,6 +3234,7 @@ fn main() {
                         let hq = !highlights.is_empty();
                         page = page.min(page_count(books.len(), view, hq, prefs.text_size).saturating_sub(1));
                         layout = compute_layout(books.len(), page, view, hq, prefs.text_size);
+                        refresh_game!();
                         repaint!(RefreshMode::FullGc16);
                         continue;
                     }
@@ -3159,6 +3518,7 @@ fn main() {
                         page = 0;
                         layout = compute_layout(books.len(), page, view, !highlights.is_empty(), prefs.text_size);
                         overlay = Overlay::None;
+                        refresh_game!();
                         repaint!(RefreshMode::FullGc16);
                         prewarm_covers(recent.as_ref(), &books, prefs.text_size);
                         continue;
@@ -3239,8 +3599,9 @@ fn main() {
                 }
 
                 // --- "Your reading" link -> stats sheet ---
-                if layout.stats_link.contains(x, y) {
+                if layout.stats_link.contains(x, y) || layout.ring_btn.contains(x, y) {
                     reading = stats::load();
+                    refresh_game!();
                     overlay = Overlay::Stats;
                     repaint!(RefreshMode::PartialGl16);
                     continue;

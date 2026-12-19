@@ -512,6 +512,36 @@ impl Framebuffer {
         cursor.round() as i32
     }
 
+    /// Text reading downwards (turned a quarter clockwise), its baseline at `x`, starting at `y`.
+    pub fn draw_text_down(&mut self, font: &Font, text: &str, x: i32, y: i32, px: f32, color: u8, max_h: i32) {
+        let fits = Self::measure_text(font, text, px, 0.0) <= max_h;
+        let dots = Self::measure_text(font, "...", px, 0.0);
+        let mut line = String::new();
+        for ch in text.chars() {
+            let trial = format!("{line}{ch}");
+            if !fits && Self::measure_text(font, &trial, px, 0.0) + dots > max_h {
+                line = format!("{}...", line.trim_end());
+                break;
+            }
+            line = trial;
+        }
+        let mut cursor = y as f32;
+        for ch in line.chars() {
+            let (m, bitmap) = font.rasterize(ch, px);
+            let along = cursor.round() as i32 + m.xmin;
+            let top = m.ymin + m.height as i32;
+            for row in 0..m.height {
+                for col in 0..m.width {
+                    let a = bitmap[row * m.width + col];
+                    if a > 8 {
+                        self.blend_px(x + top - 1 - row as i32, along + col as i32, color, a);
+                    }
+                }
+            }
+            cursor += m.advance_width;
+        }
+    }
+
     pub fn draw_text_centered(
         &mut self,
         font: &Font,
