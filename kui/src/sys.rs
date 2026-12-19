@@ -1,4 +1,4 @@
-use crate::covers;
+use crate::{bt, covers};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -101,6 +101,7 @@ pub struct SysStatus {
     pub lan_ip: Option<String>,
     pub brightness_lvl: i32, // 0..24 (powerd calibrated LUT)
     pub warmth_lvl: i32,     // 0..24 (powerd calibrated LUT)
+    pub bt_on: bool,
 }
 
 fn read_int(path: &str, default: i32) -> i32 {
@@ -410,6 +411,7 @@ pub fn read_status() -> SysStatus {
         lan_ip: get_lan_ip(),
         brightness_lvl: get_brightness_lvl(),
         warmth_lvl: get_warmth_lvl(),
+        bt_on: bt::radio_on(),
     }
 }
 
