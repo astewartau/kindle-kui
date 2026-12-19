@@ -2716,9 +2716,16 @@ fn main() {
                 fb.flush(Rect::new(0, 0, SCREEN_W as i32, STATUS_H + 6), RefreshMode::PartialGl16);
             }
         }
+        let bt_open = overlay == Overlay::Bluetooth;
         let mut timeout = next_clock_timeout_ms(was_asleep);
-        if bt.busy() && !was_asleep {
-            timeout = timeout.min(250);
+        if !was_asleep {
+            if bt_open {
+                bt.keep_current();
+                timeout = timeout.min(btsheet::REREAD.as_millis() as _);
+            }
+            if bt.busy() {
+                timeout = timeout.min(250);
+            }
         }
         match touch.next_event(timeout) {
             Ok(TouchEvent::Sleep) => {
@@ -2742,12 +2749,12 @@ fn main() {
                 }
             }
             Ok(TouchEvent::Tick) => {
-                if was_asleep || (bt.busy() && Instant::now() < clock_due) {
+                if was_asleep || ((bt.busy() || bt_open) && Instant::now() < clock_due) {
                     continue;
                 }
                 clock_due = Instant::now() + Duration::from_millis(next_clock_timeout_ms(false) as u64);
                 let mut next_status = sys::read_status();
-                if bt.busy() {
+                if bt.busy() || bt_open {
                     next_status.bt_on = bt.snap.on;
                 } else {
                     bt.snap.on = next_status.bt_on;

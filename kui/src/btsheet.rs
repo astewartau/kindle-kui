@@ -3,9 +3,12 @@
 use crate::bt::{self, Device, Op, Session, Snapshot, Update};
 use crate::fb::{Fonts, Framebuffer, Rect};
 use crate::*;
+use std::time::{Duration, Instant};
 
 const MAX_PAIRED: usize = 3;
 const MAX_FOUND: usize = 4;
+/// How often the open sheet re-reads the state: headphones come and go by themselves.
+pub const REREAD: Duration = Duration::from_secs(3);
 
 /// Bluetooth as the sheet shows it. A press shows its result at once; the running
 /// operation then confirms it, or puts it back with a note saying why.
@@ -17,6 +20,7 @@ pub struct BtUi {
     note: Option<String>,
     passkey: Option<String>,
     forget_armed: Option<String>,
+    last_read: Instant,
     /// Simulator: operations finish at once on made-up devices
     sim: bool,
 }
@@ -47,7 +51,7 @@ impl BtUi {
         if sim {
             snap.devices = vec![sample("Reading Buds", 1, true)];
         }
-        Self { snap, session: None, op: None, next: None, note: None, passkey: None, forget_armed: None, sim }
+        Self { snap, session: None, op: None, next: None, note: None, passkey: None, forget_armed: None, last_read: Instant::now(), sim }
     }
 
     /// Read the current state; called as the sheet opens.
@@ -55,6 +59,14 @@ impl BtUi {
         self.note = None;
         self.forget_armed = None;
         if !self.busy() {
+            self.snap.devices.retain(|d| d.paired);
+            self.start(Op::Refresh);
+        }
+    }
+
+    /// Re-read the state now and then while the sheet is open.
+    pub fn keep_current(&mut self) {
+        if !self.sim && !self.busy() && self.last_read.elapsed() >= REREAD {
             self.start(Op::Refresh);
         }
     }
@@ -69,9 +81,9 @@ impl BtUi {
 
     /// Show the outcome a press asks for before the radio catches up.
     fn start(&mut self, op: Op) {
-        self.passkey = None;
-        self.forget_armed = None;
         if !matches!(op, Op::Refresh) {
+            self.passkey = None;
+            self.forget_armed = None;
             self.note = None;
         }
         match &op {
@@ -125,9 +137,17 @@ impl BtUi {
                 }
                 Update::Done(mut snap, note) => {
                     // Keep devices found earlier on show until the radio goes off or the sheet reopens
-                    if snap.on && !matches!(self.op, Some(Op::Refresh)) {
+                    if snap.on {
                         let found = self.snap.devices.iter().filter(|d| !d.paired).cloned().collect();
                         bt::merge(&mut snap.devices, found);
+                    }
+                    if matches!(self.op, Some(Op::Refresh)) {
+                        let now = snap.devices.iter().find(|d| d.connected);
+                        match (self.connected(), now) {
+                            (Some(was), None) if snap.on => self.note = Some(format!("{} disconnected.", was.name)),
+                            (None, Some(_)) => self.note = None,
+                            _ => {}
+                        }
                     }
                     if !matches!(self.op, Some(Op::Refresh)) || self.snap != snap || note.is_some() {
                         changed = true;
@@ -138,6 +158,7 @@ impl BtUi {
                     }
                     self.session = None;
                     self.op = None;
+                    self.last_read = Instant::now();
                     self.passkey = None;
                     if let Some(next) = self.next.take() {
                         self.start(next);

@@ -143,8 +143,13 @@ fn set_int(prop: &str, val: i32) -> bool {
     run_limited("lipc-set-prop", &["-i", BTFD, prop, &val.to_string()], None, LIPC_LIMIT).is_some()
 }
 
+/// btfd's BTstate: 0 off, 1 on, 2 on with headphones connected.
+fn state_is_on(state: Option<&str>) -> bool {
+    state.and_then(|s| s.trim().parse::<i32>().ok()).map_or(false, |n| n > 0)
+}
+
 pub fn radio_on() -> bool {
-    get("BTstate").as_deref() == Some("1")
+    state_is_on(get("BTstate").as_deref())
 }
 
 fn is_mac(s: &str) -> bool {
@@ -326,7 +331,7 @@ fn radio_up(events: &Events) -> bool {
     while begun.elapsed() < RADIO_LIMIT {
         if let Some(ev) = events.next(Duration::from_millis(400)) {
             if ev.first().map(String::as_str) == Some("BTstateChanged") {
-                return ev.get(1).map_or(false, |s| s == "1");
+                return state_is_on(ev.get(1).map(String::as_str));
             }
         }
         if radio_on() {
@@ -525,6 +530,12 @@ mod tests {
         assert_eq!(result_for(&ev, "Bond_Result", "aa:bb:cc:dd:ee:0f"), Some(true));
         assert_eq!(result_for(&ev, "Connect_Result", "aa:bb:cc:dd:ee:0f"), None);
         assert_eq!(result_for(&fields("Bond_Result 5 \"\" \"AA:BB:CC:DD:EE:0F\""), "Bond_Result", "AA:BB:CC:DD:EE:0F"), Some(false));
+    }
+
+    #[test]
+    fn connected_headphones_mean_the_radio_is_on() {
+        assert!(state_is_on(Some("1")) && state_is_on(Some("2\n")));
+        assert!(!state_is_on(Some("0")) && !state_is_on(Some("")) && !state_is_on(None));
     }
 
     #[test]
