@@ -10,22 +10,63 @@ const DB: &str = "/mnt/us/koreader/settings/statistics.sqlite3";
 /// A day counts towards a streak once this much reading is logged.
 pub const STREAK_MIN_SECS: u32 = 60;
 
+/// Reading within this many seconds of the last page belongs to the same session.
+const SESSION_GAP: i64 = 300;
+
 #[derive(Clone, Debug, Default)]
 pub struct BookStat {
+    pub id: i64,
     pub md5: String,
     pub title: String,
+    pub author: String,
     pub pages: u32,
     pub read_secs: u32,
     pub read_pages: u32,
+}
+
+/// One page's reading, in local time.
+#[derive(Clone, Copy, Debug)]
+pub struct Read {
+    pub book: i64,
+    /// Local seconds since 1970-01-01
+    pub at: i64,
+    pub secs: u32,
+}
+
+impl Read {
+    pub fn day(&self) -> i64 {
+        self.at.div_euclid(86_400)
+    }
+
+    pub fn hour(&self) -> u32 {
+        (self.at.rem_euclid(86_400) / 3600) as u32
+    }
+}
+
+/// Reading without a long break.
+#[derive(Clone, Copy, Debug)]
+pub struct Session {
+    pub day: i64,
+    pub secs: u32,
+}
+
+/// Audiobook minutes in a day; `alone` is the part with no pages being turned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Listened {
+    pub mins: u32,
+    pub alone: u32,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct ReadingStats {
     /// Days since 1970-01-01 in local time
     pub today: i64,
-    /// Seconds read per local day
+    /// Seconds read per local day, with listening that wasn't alongside reading
     pub per_day: HashMap<i64, u32>,
     pub books: Vec<BookStat>,
+    /// Every timed page, oldest first
+    pub reads: Vec<Read>,
+    pub listened: HashMap<i64, Listened>,
 }
 
 /// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's days_from_civil).
@@ -90,46 +131,105 @@ fn query(sql: &str) -> Vec<Vec<String>> {
 }
 
 pub fn load() -> ReadingStats {
-    let today = today_local();
-    let mut per_day = HashMap::new();
-    for row in query(
-        "SELECT date(start_time,'unixepoch','localtime'), sum(duration) FROM page_stat_data GROUP BY 1;",
-    ) {
-        if let (Some(d), Some(secs)) = (row.first().and_then(|s| parse_ymd(s)), row.get(1).and_then(|s| s.parse().ok())) {
-            per_day.insert(d, secs);
-        }
-    }
-    let books = query("SELECT md5, title, pages, total_read_time, total_read_pages FROM book;")
+    let reads = query(
+        "SELECT id_book, strftime('%s', start_time, 'unixepoch', 'localtime'), duration FROM page_stat_data WHERE duration > 0 ORDER BY start_time;",
+    )
+    .into_iter()
+    .filter_map(|r| Some(Read { book: r.first()?.parse().ok()?, at: r.get(1)?.parse().ok()?, secs: r.get(2)?.parse().ok()? }))
+    .collect();
+    let books = query("SELECT id, md5, title, authors, pages, total_read_time, total_read_pages FROM book;")
         .into_iter()
-        .filter(|r| r.len() >= 5)
+        .filter(|r| r.len() >= 7)
         .map(|r| BookStat {
-            md5: r[0].clone(),
-            title: r[1].clone(),
-            pages: r[2].parse().unwrap_or(0),
-            read_secs: r[3].parse().unwrap_or(0),
-            read_pages: r[4].parse().unwrap_or(0),
+            id: r[0].parse().unwrap_or(-1),
+            md5: r[1].clone(),
+            title: r[2].clone(),
+            author: r[3].clone(),
+            pages: r[4].parse().unwrap_or(0),
+            read_secs: r[5].parse().unwrap_or(0),
+            read_pages: r[6].parse().unwrap_or(0),
         })
         .collect();
-    ReadingStats { today, per_day, books }
+    ReadingStats::new(today_local(), reads, books, read_listening())
+}
+
+/// Listening log: one `YYYY-MM-DD<tab>minutes<tab>minutes alone` line per day. KOReader's
+/// reading-mode patch adds to it while a book is open, KUI while it isn't.
+pub const LISTENING: &str = "/mnt/us/apps/kui/listening.tsv";
+const PLAYER_STATUS: &str = "/tmp/kinamp_status";
+
+fn parse_listening(text: &str) -> HashMap<i64, Listened> {
+    let mut days: HashMap<i64, Listened> = HashMap::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if let [d, mins, alone, ..] = f[..] {
+            if let (Some(day), Ok(mins), Ok(alone)) = (parse_ymd(d), mins.parse(), alone.parse()) {
+                days.insert(day, Listened { mins, alone });
+            }
+        }
+    }
+    days
+}
+
+fn read_listening() -> HashMap<i64, Listened> {
+    std::fs::read_to_string(LISTENING).map(|t| parse_listening(&t)).unwrap_or_default()
+}
+
+pub fn ymd(day: i64) -> String {
+    let (y, m, d) = civil_from_days(day);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Log a minute of listening with no book open. True when KinAMP is playing.
+pub fn log_listening_minute() -> bool {
+    let playing = std::fs::read_to_string(PLAYER_STATUS).map_or(false, |t| t.lines().any(|l| l == "state=playing"));
+    if !playing {
+        return false;
+    }
+    let mut days = read_listening();
+    let e = days.entry(today_local()).or_default();
+    e.mins += 1;
+    e.alone += 1;
+    let mut keys: Vec<i64> = days.keys().copied().collect();
+    keys.sort_unstable();
+    let body: String = keys.iter().map(|d| format!("{}\t{}\t{}\n", ymd(*d), days[d].mins, days[d].alone)).collect();
+    let tmp = format!("{LISTENING}.tmp");
+    let _ = std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, LISTENING));
+    true
 }
 
 impl ReadingStats {
-    pub fn secs_on(&self, day: i64) -> u32 {
-        self.per_day.get(&day).copied().unwrap_or(0)
+    pub fn new(today: i64, reads: Vec<Read>, books: Vec<BookStat>, listened: HashMap<i64, Listened>) -> Self {
+        let mut per_day: HashMap<i64, u32> = HashMap::new();
+        for r in &reads {
+            *per_day.entry(r.day()).or_default() += r.secs;
+        }
+        for (d, l) in &listened {
+            *per_day.entry(*d).or_default() += l.alone * 60;
+        }
+        ReadingStats { today, per_day, books, reads, listened }
     }
 
-    /// Consecutive reading days ending today, or yesterday if today has none yet.
-    pub fn streak(&self) -> u32 {
-        let mut day = self.today;
-        if self.secs_on(day) < STREAK_MIN_SECS {
-            day -= 1;
+    /// Reading of one book, or of everything.
+    pub fn reads_of(&self, book: Option<i64>) -> impl Iterator<Item = &Read> {
+        self.reads.iter().filter(move |r| book.map_or(true, |b| r.book == b))
+    }
+
+    pub fn sessions(&self, book: Option<i64>) -> Vec<Session> {
+        let mut out: Vec<Session> = Vec::new();
+        let mut end = i64::MIN / 2;
+        for r in self.reads_of(book) {
+            match out.last_mut().filter(|_| r.at - end <= SESSION_GAP) {
+                Some(s) => s.secs += r.secs,
+                None => out.push(Session { day: r.day(), secs: r.secs }),
+            }
+            end = r.at + r.secs as i64;
         }
-        let mut n = 0;
-        while self.secs_on(day) >= STREAK_MIN_SECS {
-            n += 1;
-            day -= 1;
-        }
-        n
+        out
+    }
+
+    pub fn secs_on(&self, day: i64) -> u32 {
+        self.per_day.get(&day).copied().unwrap_or(0)
     }
 
     pub fn secs_between(&self, from: i64, to_incl: i64) -> u32 {
@@ -145,7 +245,7 @@ impl ReadingStats {
         self.secs_between(days_from_civil(y, 1, 1), self.today)
     }
 
-    fn stat_for(&self, book: &Book) -> Option<&BookStat> {
+    pub fn stat_for(&self, book: &Book) -> Option<&BookStat> {
         book.md5
             .as_deref()
             .and_then(|m| self.books.iter().find(|s| s.md5 == m))
@@ -203,32 +303,50 @@ pub fn fmt_hours(secs: u32) -> String {
     if h < 10.0 { format!("{:.1} h", h) } else { format!("{} h", h.round() as u32) }
 }
 
-/// Simulator data: a few months of uneven reading ending today.
+/// Simulator data: months of uneven reading ending today, across a few books.
 pub fn sample() -> ReadingStats {
     let today = today_local();
-    let mut per_day = HashMap::new();
-    for back in 0..150i64 {
-        let h = (back as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 58;
-        let secs = match h {
-            0..=20 => 0,
-            21..=40 => 900 + (h as u32) * 40,
-            41..=55 => 2400 + (h as u32) * 60,
-            _ => 5400,
-        };
-        // A current six-day streak
-        let secs = if back < 6 { secs.max(1200) } else if back == 6 { 0 } else { secs };
-        if secs > 0 {
-            per_day.insert(today - back, secs);
+    // (title, author, pages, first and last day back, usual hour)
+    let plan: [(&str, &str, u32, i64, i64, i64); 6] = [
+        ("Piranesi", "Susanna Clarke", 272, 12, 0, 22),
+        ("A Wizard of Earthsea", "Ursula K. Le Guin", 205, 60, 41, 7),
+        ("Project Hail Mary", "Andy Weir", 476, 40, 13, 20),
+        ("Dune", "Frank Herbert", 688, 150, 120, 23),
+        ("The Tombs of Atuan", "Ursula K. Le Guin", 180, 118, 100, 13),
+        ("The Left Hand of Darkness", "Ursula K. Le Guin", 304, 98, 61, 18),
+    ];
+    let mut reads = Vec::new();
+    let mut books = Vec::new();
+    for (i, &(title, author, pages, from, to, hour)) in plan.iter().enumerate() {
+        let id = i as i64 + 1;
+        let (mut total, mut turned) = (0, 0);
+        for back in (to..=from).rev() {
+            let h = (back as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 58;
+            if back == 6 || (back > 5 && h < 18) {
+                continue;
+            }
+            let mut at = (today - back) * 86_400 + hour * 3600 + h as i64 * 20;
+            for k in 0..(10 + h) {
+                let secs = 60 + ((h + k) % 7) as u32 * 10;
+                reads.push(Read { book: id, at, secs });
+                at += secs as i64;
+                total += secs;
+                turned += 1;
+            }
         }
+        books.push(BookStat {
+            id,
+            md5: String::new(),
+            title: title.to_string(),
+            author: author.to_string(),
+            pages,
+            read_secs: total,
+            read_pages: turned.min(pages),
+        });
     }
-    let books = vec![BookStat {
-        md5: String::new(),
-        title: "Piranesi".to_string(),
-        pages: 272,
-        read_secs: 4 * 3600 + 1200,
-        read_pages: 174,
-    }];
-    ReadingStats { today, per_day, books }
+    reads.sort_by_key(|r| r.at);
+    let listened = HashMap::from([(today - 1, Listened { mins: 35, alone: 5 }), (today - 2, Listened { mins: 20, alone: 0 })]);
+    ReadingStats::new(today, reads, books, listened)
 }
 
 #[cfg(test)]
@@ -248,15 +366,20 @@ mod tests {
     }
 
     #[test]
-    fn streak_counts_back_from_yesterday() {
-        let mut s = ReadingStats { today: 100, ..Default::default() };
-        for d in [97, 98, 99] {
-            s.per_day.insert(d, 600);
-        }
-        assert_eq!(s.streak(), 3);
-        s.per_day.insert(100, 30);
-        assert_eq!(s.streak(), 3);
-        s.per_day.insert(100, 300);
-        assert_eq!(s.streak(), 4);
+    fn sessions_split_on_long_breaks() {
+        let r = |at, secs| Read { book: 1, at, secs };
+        let s = ReadingStats::new(0, vec![r(100, 60), r(160, 60), r(400, 60), r(4000, 30)], Vec::new(), HashMap::new());
+        let got: Vec<u32> = s.sessions(None).iter().map(|s| s.secs).collect();
+        assert_eq!(got, [180, 30]);
+    }
+
+    #[test]
+    fn listening_alone_counts_once() {
+        let l = parse_listening("2026-12-19\t30\t10\nnonsense\n2026-12-18\t5\t5\n");
+        let day = days_from_civil(2026, 12, 19);
+        assert_eq!(l.len(), 2);
+        let s = ReadingStats::new(day, vec![Read { book: 1, at: day * 86_400 + 50, secs: 300 }], Vec::new(), l);
+        assert_eq!(s.secs_on(day), 300 + 600);
+        assert_eq!(ymd(day), "2026-12-19");
     }
 }

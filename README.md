@@ -8,6 +8,10 @@ Tested end-to-end on a **Kindle Paperwhite 5 (11th Gen, `malbec`/`bellatrix`, fi
 | :---: | :---: | :---: | :---: |
 | ![Home List](screenshots/01-home-list.png) | ![Home Grid](screenshots/02-home-grid.png) | ![Settings](screenshots/09-settings-sheet.png) | ![Wi-Fi & Security](screenshots/04-wifi-system-sheet.png) |
 
+| Your reading | Shelf | Garden | Stamps |
+| :---: | :---: | :---: | :---: |
+| ![Your reading](screenshots/11-reading-stats.png) | ![Shelf](screenshots/15-shelf.png) | ![Garden](screenshots/16-garden.png) | ![Stamps](screenshots/17-stamps.png) |
+
 ---
 
 ## What's Inside
@@ -17,7 +21,13 @@ Tested end-to-end on a **Kindle Paperwhite 5 (11th Gen, `malbec`/`bellatrix`, fi
    - **Zero-polling event loop:** Uses `/usr/bin/lipc-wait-event` + single `poll()` over touch + `powerd` (`~0%` idle CPU, 0 wakeups while asleep, minute-aligned 12-hour clock).
    - **Library & Reading:** EPUB cover extraction + background pre-warming, reading progress & series metadata from KOReader `.sdr` sidecars, List & 2-line Grid views, swipe & button paging, daily rotating KOReader highlight pull-quote (tap to cycle or jump into the book), and direct `./reader.lua` launch.
    - **Generated covers:** books without cover art get a typographic cover (one of six print patterns, picked by a hash of title and author, with a Bookerly title label), in the library, the Continue Reading card and the sleep screen.
-   - **Reading stats** (from KOReader's `statistics.sqlite3`, read with the Kindle's `/usr/bin/sqlite3`): time left in the current book at your own pace on the Continue Reading card, and a **Your reading** sheet with streak, time this week and year, a 22-week heatmap, a yearly goal ring (tap to change) and the books finished this year.
+   - **Reading stats** (from KOReader's `statistics.sqlite3`, read with the Kindle's `/usr/bin/sqlite3`): time left in the current book at your own pace on the Continue Reading card, and a **Your reading** sheet with today's goal, streak, time this week, a 22-week heatmap, a yearly goal ring and the books finished this year. Tap either goal to change it.
+   - **Reading for its own sake:** quiet rewards worked out from the time you have read, with no points, levels or prizes for speed.
+     - *Daily:* a goal ring in the masthead; a streak where every seventh day read earns a bookmark that covers a missed day; and tonight's target on the Continue Reading card ("16 min to finish Chapter 22").
+     - *Collections:* a shelf of spines for finished books, as thick as each book is long; a garden with a plant per book (long sittings make tall stems, each day adds a leaf, late reading blooms at night); sixteen library stamps.
+     - *Quests:* a new bingo card each month that ticks itself, each series as a path, and **Pick for me**, which draws an unread book and never skips ahead in a series.
+     - *Looking back:* a page for each finished book with its days, hours, longest session and a favourite highlight; a calendar and summary for each year; this month against last.
+     - *In KOReader* (`koreader/patches/2-kui-goal.lua`): a thin line up the left edge of the page fills towards the daily goal, with one short note when it gets there. Listening in KinAMP counts towards the day when no pages are being turned.
    - **Long-press a book** for its details: blurb, word count, size, time left, and Open / Mark as finished (KOReader's own status field) / Remove from library (two taps; moves the book and its sidecar to `/mnt/us/documents/Removed`, nothing is deleted).
    - **Bluetooth headphones:** a masthead icon opens a sheet to turn Bluetooth on, find, pair, connect and forget headphones, all through Amazon's own `com.lab126.btfd` service, so the Stock UI isn't needed. Sound itself comes from a player such as KinAMP.
    - **KOReader reading mode** (`koreader/patches/2-kui-reading-mode.lua`, installed by the `reader` phase): KOReader is only for reading. Its menu starts with a ← back-to-KUI arrow, then six tabs with Material Design icons (`koreader/icons/`): Contents, Notes (bookmarks, highlights, export), Aa (text), Look up (search and dictionary), Display (light, status bar, screen, gestures) and Book (status, info, read timer, **Back to KUI**), plus a **Listen** tab (headphones) that opens [KinAMP](https://github.com/kbarni/KinAMP)'s player when its `kinamp.koplugin` is installed; the file browser, history, favorites, collections and the library, download and sync plugins are gone. Closing a book, the Home gesture or the end-of-book prompt returns to KUI. Create `/mnt/us/KOREADER_FULL` to get full KOReader back on its next start.
@@ -90,7 +100,7 @@ python3 scripts/make-splash.py wallpapers/ out-splash/
 
 You can iterate on KUI's UI on your laptop without touching the Kindle:
 ```sh
-# Render all 10 UI preview PNGs
+# Render all the UI preview PNGs
 cd kui && cargo run --release -- --preview ../screenshots
 
 # Launch interactive clickable/swipeable simulator in your browser (http://127.0.0.1:8765)

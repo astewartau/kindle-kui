@@ -777,6 +777,40 @@ pub fn all_highlights<'a>(books: impl Iterator<Item = &'a Book>) -> Vec<Highligh
     books.flat_map(read_highlights).collect()
 }
 
+/// Local days on which something was highlighted or bookmarked, across the library.
+pub fn highlight_days<'a>(books: impl Iterator<Item = &'a Book>) -> Vec<i64> {
+    books
+        .filter_map(|b| fs::read_to_string(sdr_meta_path(&b.path)?).ok())
+        .flat_map(|t| t.lines().filter_map(|l| lua_field(l, "datetime").and_then(crate::stats::parse_ymd)).collect::<Vec<_>>())
+        .collect()
+}
+
+/// Where the reader stopped: written by KOReader's reading-mode patch as the book closes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChapterLeft {
+    pub path: PathBuf,
+    pub title: String,
+    pub secs: u32,
+}
+
+pub fn read_chapter_left() -> Option<ChapterLeft> {
+    parse_chapter_left(&fs::read_to_string("/mnt/us/apps/kui/chapter.txt").ok()?)
+}
+
+/// Three lines: book path, chapter title, seconds left in the chapter.
+fn parse_chapter_left(text: &str) -> Option<ChapterLeft> {
+    let mut it = text.lines();
+    let path = PathBuf::from(it.next()?);
+    let title = it.next()?.trim().to_string();
+    let secs: f32 = it.next()?.trim().parse().ok()?;
+    (!title.is_empty() && secs > 0.0).then(|| ChapterLeft { path, title, secs: secs as u32 })
+}
+
+/// Tell KOReader's reading-mode patch how far today's goal has got.
+pub fn write_today(day: i64, secs: u32, goal_mins: u32) {
+    let _ = fs::write("/var/tmp/kui_today", format!("{}\n{secs}\n{}\n", crate::stats::ymd(day), goal_mins * 60));
+}
+
 /// Deterministic daily starting index into a highlights list.
 pub fn daily_highlight_index(len: usize) -> usize {
     if len == 0 {
@@ -824,7 +858,12 @@ pub struct Prefs {
     pub text_size: TextSize,
     /// Books to finish this year, shown as the ring on the Reading sheet
     pub yearly_goal: u32,
+    /// Minutes to read each day
+    pub daily_goal: u32,
 }
+
+/// Daily goals the ring steps through on tap, in minutes
+pub const DAILY_STEPS: [u32; 7] = [10, 15, 20, 30, 45, 60, 90];
 
 /// Goals the Reading sheet's ring steps through on tap
 pub const GOAL_STEPS: [u32; 6] = [6, 12, 24, 36, 52, 100];
@@ -837,6 +876,7 @@ impl Default for Prefs {
             sleep_wallpapers: false,
             text_size: TextSize::Large,
             yearly_goal: 12,
+            daily_goal: 30,
         }
     }
 }
@@ -862,6 +902,7 @@ pub fn load_prefs() -> Prefs {
             ("size", "standard") => p.text_size = TextSize::Standard,
             ("size", "large") => p.text_size = TextSize::Large,
             ("size", "xl") => p.text_size = TextSize::ExtraLarge,
+            ("daily", g) => p.daily_goal = g.parse().unwrap_or(p.daily_goal).clamp(1, 600),
             ("goal", g) => p.yearly_goal = g.parse().unwrap_or(p.yearly_goal).max(1),
             _ => {}
         }
@@ -884,8 +925,8 @@ pub fn save_prefs(p: &Prefs) {
         TextSize::ExtraLarge => "xl",
     };
     let body = format!(
-        "view={view_s}\nsort={sort_s}\nsleep={sleep_s}\nsize={size_s}\ngoal={}\n",
-        p.yearly_goal
+        "view={view_s}\nsort={sort_s}\nsleep={sleep_s}\nsize={size_s}\ngoal={}\ndaily={}\n",
+        p.yearly_goal, p.daily_goal
     );
     let tmp = Path::new("/mnt/us/apps/kui/prefs.txt.tmp");
     if fs::write(tmp, body).is_ok() {
@@ -929,6 +970,14 @@ pub fn pick_random_wallpaper(counter: usize) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{lua_string, with_status};
+
+    #[test]
+    fn chapter_left_needs_a_title_and_time() {
+        let c = super::parse_chapter_left("/b/A - B.epub\nChapter 4\n754\n").unwrap();
+        assert_eq!((c.title.as_str(), c.secs), ("Chapter 4", 754));
+        assert!(super::parse_chapter_left("/b/A.epub\n\n754\n").is_none());
+        assert!(super::parse_chapter_left("/b/A.epub\nX\n0\n").is_none());
+    }
 
     #[test]
     fn with_status_rewrites_only_the_summary() {
