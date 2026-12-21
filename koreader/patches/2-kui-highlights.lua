@@ -3,7 +3,8 @@ KUI highlights, inside KOReader: highlighting made simple, with tags.
 
 - Hold a word: Highlight or Look up. Hold and drag over a passage: it is highlighted at once.
   Holding for KOReader's long-hold time still gives KOReader's full menu.
-- Just after highlighting, and when a highlight is tapped: Tag, Note, and Undo (or Remove).
+- Just after highlighting, and when a highlight is tapped: Tag, Note, and Undo (or Remove), under
+  the highlight's note and tags.
   No colours or styles: this screen has neither.
 - Tags: chosen from the tags already made (this book's first) or a new one, and written into
   the highlight's note as #tag, so KOReader's notes and exports show them and KUI reads them.
@@ -265,10 +266,15 @@ end
 local function highlight_bar(hl, index, fresh)
     local item = hl.ui.annotation.annotations[index]
     if not item then return end
-    local has_note = item.note and item.note:gsub("#[%w_%-]+", ""):find("%S")
+    -- The note in its own words, then its tags with their symbols
+    local words = item.note and item.note:gsub("%s*#[%w_%-]+", ""):gsub("^%s+", "") or ""
+    local has_note = words:find("%S") ~= nil
+    local title = {}
+    if has_note then table.insert(title, words) end
+    table.insert(title, tag_line(item.note))
     local dialog
     dialog = ButtonDialog:new{
-        title = tag_line(item.note) or (fresh and "Highlighted" or nil),
+        title = #title > 0 and table.concat(title, "\n\n") or (fresh and "Highlighted" or nil),
         title_align = "center",
         buttons = {{
             { text = "Tag", callback = function() UIManager:close(dialog); show_tags(hl, index) end },
@@ -332,10 +338,13 @@ ReaderHighlight.onShowHighlightMenu = function(self, index)
     return true
 end
 
+-- Tapping a highlight, with a note or without, gives the same bar (KOReader would show a note
+-- on its own, and read one starting with # as Markdown)
 ReaderHighlight.showHighlightDialog = function(self, index)
     highlight_bar(self, index, false)
     return true
 end
+ReaderHighlight.showHighlightNoteOrDialog = ReaderHighlight.showHighlightDialog
 
 -- ---------------------------------------------------------------- managing tags
 
