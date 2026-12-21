@@ -416,7 +416,7 @@ pub fn read_status() -> SysStatus {
 }
 
 /// KOReader's sidecar file for a book: <dir>/<stem>.sdr/metadata.<ext>.lua
-fn sdr_meta_path(book_path: &Path) -> Option<PathBuf> {
+pub fn sdr_meta_path(book_path: &Path) -> Option<PathBuf> {
     let parent = book_path.parent()?;
     let stem = book_path.file_stem()?.to_str()?;
     let ext = book_path.extension()?.to_str()?.to_ascii_lowercase();
@@ -708,68 +708,14 @@ pub struct Highlight {
     pub path: PathBuf,
 }
 
-/// Decode a Lua double-quoted string body starting just after the opening quote.
-/// Handles \\n, \\t, \\\\, \\", \\<newline> (KOReader's line continuation) and \\ddd byte escapes.
-fn lua_string(s: &str) -> Option<String> {
-    let b = s.as_bytes();
-    let mut out: Vec<u8> = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'"' => return Some(String::from_utf8_lossy(&out).into_owned()),
-            b'\\' if i + 1 < b.len() => {
-                i += 1;
-                match b[i] {
-                    b'n' | b'\n' => out.push(b'\n'),
-                    b't' => out.push(b'\t'),
-                    b'r' => {}
-                    d if d.is_ascii_digit() => {
-                        let mut v: u32 = 0;
-                        let mut n = 0;
-                        while n < 3 && i < b.len() && b[i].is_ascii_digit() {
-                            v = v * 10 + (b[i] - b'0') as u32;
-                            i += 1;
-                            n += 1;
-                        }
-                        out.push(v.min(255) as u8);
-                        continue;
-                    }
-                    c => out.push(c),
-                }
-            }
-            c => out.push(c),
-        }
-        i += 1;
-    }
-    None
-}
-
-/// All highlight texts stored in a book's sidecar (annotations or the older highlight table).
+/// The book's highlights short enough for the home page's three-line pull quote.
 fn read_highlights(book: &Book) -> Vec<Highlight> {
-    let Some(text) = sdr_meta_path(&book.path).and_then(|p| fs::read_to_string(p).ok()) else {
-        return Vec::new();
-    };
-    let key = "[\"text\"] = \"";
-    let mut found = Vec::new();
-    let mut rest = text.as_str();
-    while let Some(pos) = rest.find(key) {
-        rest = &rest[pos + key.len()..];
-        if let Some(raw) = lua_string(rest) {
-            let clean = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-            let clean = clean.trim_matches(|c| matches!(c, '"' | '“' | '”' | ' ')).to_string();
-            // Skip fragments and passages too long for three lines
-            let n = clean.chars().count();
-            if (30..=230).contains(&n) {
-                found.push(Highlight {
-                    text: clean,
-                    title: book.title.clone(),
-                    author: book.author.clone(),
-                    path: book.path.clone(),
-                });
-            }
-        }
-    }
-    found
+    crate::notes::book_notes(&book.path)
+        .into_iter()
+        .map(|n| n.text.trim_matches(|c| matches!(c, '"' | '“' | '”' | ' ')).to_string())
+        .filter(|t| (30..=230).contains(&t.chars().count()))
+        .map(|text| Highlight { text, title: book.title.clone(), author: book.author.clone(), path: book.path.clone() })
+        .collect()
 }
 
 /// Collect all qualifying highlights across the library.
@@ -969,7 +915,7 @@ pub fn pick_random_wallpaper(counter: usize) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{lua_string, with_status};
+    use super::with_status;
 
     #[test]
     fn chapter_left_needs_a_title_and_time() {
@@ -992,12 +938,5 @@ mod tests {
         assert!(added.ends_with("    [\"status\"] = \"complete\",\n    },\n}\n"));
         // No sidecar at all
         assert!(with_status("", "complete", "2026-12-19", "b.epub").starts_with("-- b.epub\nreturn {\n"));
-    }
-
-    #[test]
-    fn lua_string_handles_koreader_escapes() {
-        // KOReader writes newlines as a backslash followed by a real newline
-        let raw = "She said, \\\"Why?\\\"\\\nThen left.\\226\\128\\148 \" rest";
-        assert_eq!(lua_string(raw).unwrap(), "She said, \"Why?\"\nThen left.\u{2014} ");
     }
 }
