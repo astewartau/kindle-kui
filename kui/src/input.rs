@@ -60,6 +60,8 @@ pub struct TouchInput {
     start_y: i32,
     has_start: bool,
     down_at: Instant,
+    /// The finger still down has already been reported as a long press
+    held: bool,
     cur_x: i32,
     cur_y: i32,
     down: bool,
@@ -96,6 +98,7 @@ impl TouchInput {
             start_y: 0,
             has_start: false,
             down_at: Instant::now(),
+            held: false,
             cur_x: 0,
             cur_y: 0,
             down: false,
@@ -201,9 +204,30 @@ impl TouchInput {
         v.clamp(0, SCREEN_H as i64 - 1) as i32
     }
 
+    /// A finger held still past the threshold, reported while it is still down.
+    fn long_press_due(&self) -> bool {
+        self.down
+            && self.has_start
+            && !self.held
+            && (self.cur_x - self.start_x).abs() < 40
+            && (self.cur_y - self.start_y).abs() < 40
+            && self.down_at.elapsed() >= LONG_PRESS
+    }
+
     pub fn next_event(&mut self, timeout_ms: i32) -> io::Result<TouchEvent> {
         let touch_fd = self.file.as_raw_fd();
         loop {
+            if self.long_press_due() {
+                self.held = true;
+                return Ok(TouchEvent::LongPress { x: self.cur_x, y: self.cur_y });
+            }
+            // Wake when a finger held down reaches the long-press threshold
+            let timeout_ms = if self.down && self.has_start && !self.held {
+                let left = LONG_PRESS.saturating_sub(self.down_at.elapsed()).as_millis() as i32 + 1;
+                if timeout_ms < 0 { left } else { timeout_ms.min(left) }
+            } else {
+                timeout_ms
+            };
             if let Some(ev) = self.parse_power_event() {
                 return Ok(ev);
             }
@@ -229,6 +253,9 @@ impl TouchInput {
                 return Err(err);
             }
             if ret == 0 {
+                if self.long_press_due() {
+                    continue;
+                }
                 return Ok(TouchEvent::Tick);
             }
 
@@ -296,6 +323,7 @@ impl TouchInput {
                         if ev_val >= 0 {
                             self.down = true;
                             self.has_start = false;
+                            self.held = false;
                         } else if self.down {
                             self.down = false;
                             self.released = true;
@@ -307,6 +335,7 @@ impl TouchInput {
                     if ev_val > 0 {
                         self.down = true;
                         self.has_start = false;
+                        self.held = false;
                     } else if self.down {
                         self.down = false;
                         self.released = true;
@@ -324,6 +353,10 @@ impl TouchInput {
                         let dx = self.cur_x - self.start_x;
                         let dy = self.cur_y - self.start_y;
                         self.has_start = false;
+                        // Lifting after a long press is not a tap
+                        if std::mem::take(&mut self.held) {
+                            continue;
+                        }
                         if dx.abs() >= 110 && dx.abs() * 2 > dy.abs() * 3 {
                             let mid_y = (self.start_y + self.cur_y) / 2;
                             if dx < 0 {
@@ -331,13 +364,6 @@ impl TouchInput {
                             } else {
                                 return Ok(TouchEvent::SwipeRight { y: mid_y });
                             }
-                        }
-                        // A still finger held past the threshold opens a book's details
-                        if dx.abs() < 40 && dy.abs() < 40 && self.down_at.elapsed() >= LONG_PRESS {
-                            return Ok(TouchEvent::LongPress {
-                                x: self.cur_x,
-                                y: self.cur_y,
-                            });
                         }
                         return Ok(TouchEvent::Tap {
                             x: self.cur_x,

@@ -2370,7 +2370,7 @@ fn run_preview(out_dir: &str) {
         render_all(&mut fb, &fonts, &l_xl, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Page, None, Some(quote), qpos, false, &rv_p);
         fb.save_png(&dir.join(format!("{name}.png"))).expect("save page");
     }
-    pages.open_notes(&fonts, &details.book, details.notes.clone(), TextSize::Large.ui_scale());
+    pages.open_notes(&fonts, &details.book, details.notes.clone(), TextSize::Large.ui_scale(), None);
     for (sub, name) in ["24-highlights", "25-highlights-more"].into_iter().enumerate() {
         pages.sub = sub;
         let rv_h = ReadingView {
@@ -2580,7 +2580,9 @@ fn run_sim_pipe(frame_path: &str) {
                     let hit = pg.tap(x, y, &sim_view!());
                     pages = pg;
                     match hit {
-                        PageTap::Back if pages.page == Page::Highlights => overlay = Overlay::Details,
+                        PageTap::Back if pages.page == Page::Highlights => {
+                            overlay = if details.is_some() { Overlay::Details } else { Overlay::None }
+                        }
                         PageTap::Back => overlay = Overlay::Stats,
                         PageTap::Close | PageTap::Open(_) => overlay = Overlay::None,
                         PageTap::DrawAgain => {
@@ -2598,7 +2600,7 @@ fn run_sim_pipe(frame_path: &str) {
                     let dl = details_layout();
                     if let Some(d) = details.as_mut() {
                         if !d.notes.is_empty() && dl.notes.contains(x, y) {
-                            pages.open_notes(&fonts, &d.book, d.notes.clone(), text_size.ui_scale().min(1.12));
+                            pages.open_notes(&fonts, &d.book, d.notes.clone(), text_size.ui_scale().min(1.12), None);
                             overlay = Overlay::Page;
                         } else if dl.finish.contains(x, y) {
                             d.book.finished = !d.book.finished;
@@ -2708,6 +2710,12 @@ fn run_sim_pipe(frame_path: &str) {
                     page += 1;
                 } else if has_q && layout.quote_header_rect.contains(x, y) {
                     quote_idx = (quote_idx + 1) % quotes.len();
+                } else if has_q && layout.quote_body_rect.contains(x, y) {
+                    let q = &quotes[quote_idx];
+                    let book = Book { title: q.title.clone(), author: q.author.clone(), path: q.path.clone(), ..books[0].clone() };
+                    details = None;
+                    pages.open_notes(&fonts, &book, sample_notes(), text_size.ui_scale().min(1.12), None);
+                    overlay = Overlay::Page;
                 }
             }
             _ => {}
@@ -3214,7 +3222,9 @@ fn main() {
                     match hit {
                         PageTap::Ignored => continue,
                         PageTap::Changed => {}
-                        PageTap::Back if pages.page == Page::Highlights => overlay = Overlay::Details,
+                        PageTap::Back if pages.page == Page::Highlights => {
+                            overlay = if details.is_some() { Overlay::Details } else { Overlay::None }
+                        }
                         PageTap::Back => overlay = Overlay::Stats,
                         PageTap::Close => overlay = Overlay::None,
                         PageTap::Open(path) => {
@@ -3253,7 +3263,7 @@ fn main() {
                     };
                     if !d.notes.is_empty() && dl.notes.contains(x, y) {
                         flash_tap_feedback(&mut fb, dl.notes);
-                        pages.open_notes(&fonts, &d.book, d.notes.clone(), prefs.text_size.ui_scale().min(1.12));
+                        pages.open_notes(&fonts, &d.book, d.notes.clone(), prefs.text_size.ui_scale().min(1.12), None);
                         overlay = Overlay::Page;
                         repaint!(RefreshMode::PartialGl16);
                         continue;
@@ -3730,7 +3740,7 @@ fn main() {
                     continue;
                 }
 
-                // --- Pull quote header -> cycle highlight; quote body -> open that book ---
+                // --- Pull quote header -> cycle highlight; quote body -> that book's highlights ---
                 if !highlights.is_empty() && layout.quote_header_rect.contains(x, y) {
                     if highlights.len() > 1 {
                         quote_idx = (quote_idx + 1) % highlights.len();
@@ -3743,11 +3753,14 @@ fn main() {
                     continue;
                 }
                 if let Some(q) = cur_quote!().filter(|_| layout.quote_body_rect.contains(x, y)) {
-                    let qpath = q.path.clone();
-                    flash_tap_feedback(&mut fb, layout.quote_body_rect);
-                    touch.release_grab();
-                    sys::launch_koreader(Some(&qpath));
-                    after_koreader!();
+                    let (path, text) = (q.path.clone(), q.text.clone());
+                    if let Some(book) = books.iter().chain(recent.iter()).find(|b| b.path == path) {
+                        flash_tap_feedback(&mut fb, layout.quote_body_rect);
+                        details = None;
+                        pages.open_notes(&fonts, book, notes::book_notes(&path), prefs.text_size.ui_scale().min(1.12), Some(&text));
+                        overlay = Overlay::Page;
+                        repaint!(RefreshMode::PartialGl16);
+                    }
                     continue;
                 }
 

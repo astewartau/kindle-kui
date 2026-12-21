@@ -89,8 +89,9 @@ impl Pages {
         self.sub = 0;
     }
 
-    /// Show a book's highlights, split into screenfuls at this text size.
-    pub fn open_notes(&mut self, fonts: &Fonts, book: &Book, notes: Vec<Note>, us: f32) {
+    /// Show a book's highlights, split into screenfuls at this text size, at the screen
+    /// holding the passage that starts with `at` if one is given.
+    pub fn open_notes(&mut self, fonts: &Fonts, book: &Book, notes: Vec<Note>, us: f32, at: Option<&str>) {
         let mut screens = vec![0];
         let mut y = NOTES_TOP;
         let height = |i: usize, first: bool| draw_note(None, fonts, &notes[i], show_chapter(&notes, i, first), 0, us);
@@ -103,9 +104,13 @@ impl Pages {
             }
             y += h;
         }
+        let found = at.and_then(|t| notes.iter().position(|n| n.text.contains(t)));
         self.notes = Some((book.clone(), notes));
-        self.note_screens = screens;
         self.open(Page::Highlights);
+        if let Some(i) = found {
+            self.sub = screens.iter().rposition(|s| *s <= i).unwrap_or(0);
+        }
+        self.note_screens = screens;
     }
 
     /// Move to the neighbouring page, or a book's next screenful of highlights; false at either end.
@@ -164,6 +169,9 @@ impl Pages {
                 return self.picked.as_ref().map_or(PageTap::Ignored, |d| PageTap::Open(d.book.path.clone()));
             }
             Page::Finish if QUOTE.contains(x, y) => return PageTap::NextQuote,
+            Page::Highlights if OPEN_BOOK.contains(x, y) => {
+                return self.notes.as_ref().map_or(PageTap::Ignored, |(b, _)| PageTap::Open(b.path.clone()));
+            }
             _ => {}
         }
         // The year's older screens are to its left
@@ -1043,6 +1051,7 @@ fn draw_finish(fb: &mut Framebuffer, fonts: &Fonts, rv: &ReadingView, books: &[&
 // ---------------------------------------------------------------- a book's highlights
 
 const NOTES_TOP: i32 = TOP + 150;
+const OPEN_BOOK: Rect = Rect { x: IN_X + IN_W - 240, y: TOP + 40, w: 240, h: 76 };
 const NOTES_BOTTOM: i32 = FOOT - 20;
 
 /// A chapter heading goes over the first highlight in each chapter, and at the top of each screen.
@@ -1103,13 +1112,14 @@ fn full_date(ymd: &str) -> String {
 fn draw_highlights(fb: &mut Framebuffer, fonts: &Fonts, pg: &Pages, us: f32) {
     let Some((book, notes)) = &pg.notes else { return };
     let tpx = 42.0 * us;
+    let link_x = draw_link_right(fb, fonts, OPEN_BOOK, "Open book", TOP + 88, 27.0 * us);
     fb.draw_text(&fonts.serif_bold, &book.title, IN_X, TOP + 36, tpx, INK, 0.0, Some(IN_W));
     let with_notes = notes.iter().filter(|n| n.note.is_some()).count();
     let mut sub = vec![book.author.clone(), plural(notes.len(), "highlight", "highlights")];
     if with_notes > 0 {
         sub.push(plural(with_notes, "note", "notes"));
     }
-    fb.draw_text(&fonts.serif_italic, &sub.join("  ·  "), IN_X, TOP + 88, 27.0 * us, SUBTLE, 0.0, Some(IN_W));
+    fb.draw_text(&fonts.serif_italic, &sub.join("  ·  "), IN_X, TOP + 88, 27.0 * us, SUBTLE, 0.0, Some(link_x - IN_X - 24));
     fb.hline(IN_X, TOP + 118, IN_W, 1, HAIRLINE);
     if notes.is_empty() {
         empty_note(fb, fonts, "Nothing highlighted in this book yet.", TOP + 400, us);
