@@ -637,8 +637,10 @@ pub struct Fonts {
     pub serif_bold: Font,
     pub serif_italic: Font,
     pub mono: Font,
-    /// Tag symbols: KOReader's FreeSerif, which has them all
+    /// Tag symbols: KOReader's FreeSerif, and black-and-white emoji (Noto Emoji, installed with
+    /// the KOReader patches; FreeSerif again without it)
     pub symbols: Font,
+    pub emoji: Font,
 }
 
 fn load_font(paths: &[&str]) -> io::Result<Font> {
@@ -688,6 +690,14 @@ impl Fonts {
                 "/usr/share/fonts/MapleMono-TTF/MapleMono-Regular.ttf",
                 &format!("{base}/Amazon-Ember-Regular.ttf"),
                 "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            ])?,
+            emoji: load_font(&[
+                "/mnt/us/koreader/fonts/noto/NotoEmoji-Regular.ttf",
+                "/usr/share/fonts/noto/NotoEmoji-Regular.ttf",
+                "/mnt/us/koreader/fonts/freefont/FreeSerif.ttf",
+                "/usr/share/fonts/gnu-free/FreeSerif.otf",
+                &format!("{base}/Bookerly-Regular.ttf"),
+                "/usr/share/fonts/noto/NotoSerif-Regular.ttf",
             ])?,
             symbols: load_font(&[
                 "/mnt/us/koreader/fonts/freefont/FreeSerif.ttf",

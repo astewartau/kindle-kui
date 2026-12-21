@@ -2261,7 +2261,7 @@ fn sample_notes() -> Vec<notes::Note> {
 }
 
 fn sample_symbols() -> std::collections::HashMap<String, String> {
-    [("redflag", "⚑"), ("theme", "✎"), ("funny", "☺")].map(|(t, s)| (t.to_string(), s.to_string())).into()
+    [("redflag", "🚩"), ("theme", "✎"), ("funny", "😂")].map(|(t, s)| (t.to_string(), s.to_string())).into()
 }
 
 /// The simulator's rewards: its finished books, plus some finished long ago.

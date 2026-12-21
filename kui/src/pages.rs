@@ -1163,8 +1163,16 @@ fn show_chapter(notes: &[Note], prev: Option<usize>, i: usize, first_on_screen: 
     notes[i].chapter.is_some() && (first_on_screen || prev.map_or(true, |p| notes[p].chapter != notes[i].chapter))
 }
 
+/// Emoji from the emoji font, other symbols from FreeSerif.
+fn symbol_font<'a>(fonts: &'a Fonts, s: &str) -> &'a fontdue::Font {
+    match s.chars().next() {
+        Some(c) if fonts.emoji.lookup_glyph_index(c) != 0 => &fonts.emoji,
+        _ => &fonts.symbols,
+    }
+}
+
 fn tag_width(fonts: &Fonts, sym: Option<&str>, label: &str, px: f32) -> i32 {
-    let s = sym.map_or(0, |s| Framebuffer::measure_text(&fonts.symbols, s, px * 1.1, 0.0) + 10);
+    let s = sym.map_or(0, |s| Framebuffer::measure_text(symbol_font(fonts, s), s, px * 1.1, 0.0) + 10);
     s + Framebuffer::measure_text(&fonts.serif_bold, label, px, 0.0)
 }
 
@@ -1172,8 +1180,9 @@ fn tag_width(fonts: &Fonts, sym: Option<&str>, label: &str, px: f32) -> i32 {
 fn draw_tag(fb: &mut Framebuffer, fonts: &Fonts, sym: Option<&str>, label: &str, x: i32, base: i32, px: f32, color: u8) -> i32 {
     let mut at = x;
     if let Some(s) = sym {
-        fb.draw_text(&fonts.symbols, s, at, base + 2, px * 1.1, color, 0.0, None);
-        at += Framebuffer::measure_text(&fonts.symbols, s, px * 1.1, 0.0) + 10;
+        let font = symbol_font(fonts, s);
+        fb.draw_text(font, s, at, base + 2, px * 1.1, color, 0.0, None);
+        at += Framebuffer::measure_text(font, s, px * 1.1, 0.0) + 10;
     }
     fb.draw_text(&fonts.serif_bold, label, at, base, px, color, 0.0, None);
     at + Framebuffer::measure_text(&fonts.serif_bold, label, px, 0.0) - x

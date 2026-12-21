@@ -8,22 +8,24 @@ KUI highlights, inside KOReader: highlighting made simple, with tags.
   No colours or styles: this screen has neither.
 - Tags: chosen from the tags already made (this book's first) or a new one, and written into
   the highlight's note as #tag, so KOReader's notes and exports show them and KUI reads them.
-  Each tag can have a symbol (from FreeSerif, which KOReader's menus fall back to), chosen
-  when it is made or by holding it. Tags and symbols are shared by every book, one
+  Each tag can have a symbol, chosen when it is made or by holding it. Tags and symbols are shared by every book, one
   "tag symbol" line each in /mnt/us/apps/kui/tags.txt.
 - Notes tab → Tags: every tag with its symbol and how many of this book's highlights carry it;
   each can be shown (KOReader's list of highlights, filtered to it), renamed, given a symbol or
   deleted. Renaming and deleting change every book's highlights; deleting keeps the highlights.
+- Each tagged highlight's symbols (up to two) in the right margin beside its first line.
+- Symbols are black-and-white emoji (Noto Emoji, which install.sh puts in KOReader's fonts and
+  this patch adds to its menu fonts) or FreeSerif's symbols, picked a tab at a time.
 - Opening at a highlight chosen in KUI: KUI writes the book and the highlight's position to
   /var/tmp/kui_goto before it opens the book.
 
 Installed by kindle-kui's install.sh as koreader/patches/2-kui-highlights.lua.
 ]]
 
+local lfs = require("libs/libkoreader-lfs")
 local ButtonDialog = require("ui/widget/buttondialog")
 local ConfirmBox = require("ui/widget/confirmbox")
 local DocSettings = require("docsettings")
-local lfs = require("libs/libkoreader-lfs")
 local Event = require("ui/event")
 local InputDialog = require("ui/widget/inputdialog")
 local ReaderHighlight = require("apps/reader/modules/readerhighlight")
@@ -32,6 +34,16 @@ local Size = require("ui/size")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local logger = require("logger")
+local Font = require("ui/font")
+local TextWidget = require("ui/widget/textwidget")
+
+-- Black-and-white emoji for menus and margins, after KOReader's own fallback fonts
+local EMOJI_FONT = "noto/NotoEmoji-Regular.ttf"
+if lfs.attributes("./fonts/" .. EMOJI_FONT, "mode") then
+    local have = false
+    for _, f in ipairs(Font.fallbacks) do have = have or f == EMOJI_FONT end
+    if not have then table.insert(Font.fallbacks, EMOJI_FONT) end
+end
 
 local TAGS = "/mnt/us/apps/kui/tags.txt"
 local GOTO = "/var/tmp/kui_goto"
@@ -47,14 +59,26 @@ local function read_lines(path)
     return out
 end
 
--- Symbols KUI and KOReader can both draw
-local SYMBOLS = {
-    "⚑", "♥", "★", "☠", "⚠", "✿", "☂", "☀", "☾", "⚡", "♪", "✎",
-    "☺", "☹", "✝", "⚔", "♛", "☕", "⌛", "⚓", "⚖", "✓", "✗", "❄",
+-- Symbols to choose from, a tab at a time: black-and-white emoji (Noto Emoji, installed by
+-- kindle-kui) and FreeSerif's symbols. All single characters, so KUI can draw them too.
+local SYMBOL_TABS = {
+    { tab = "😍", symbols = { "😍", "🥰", "😂", "😭", "😱", "😳", "🙄", "😡", "🤯", "🥺", "😬", "🤢", "😴", "🤔", "😏", "🫠", "😈", "🥵", "🤭", "😤" } },
+    { tab = "🫶", symbols = { "❤", "💔", "💕", "💘", "💋", "👀", "💅", "👑", "🤡", "👻", "💀", "🧛", "🧟", "🧙", "🫶", "🙏", "💪", "🤝" } },
+    { tab = "🌹", symbols = { "🌹", "🌸", "🌙", "☀", "⭐", "🔥", "💧", "❄", "🌊", "🌲", "🍂", "🐺", "🐍", "🦇", "🦋", "🐉", "🌈", "⚡" } },
+    { tab = "📖", symbols = { "📖", "✏", "📌", "🔑", "🗡", "⚔", "🛡", "💎", "🩸", "🦴", "⏳", "🎵", "☕", "🍷", "🍰", "🕯", "💍", "🚗" } },
+    { tab = "🚩", symbols = { "🚩", "⚠", "❗", "❓", "✅", "❌", "💯", "💡", "🔍", "📍", "🏳", "🏴", "✨", "💤", "♻", "🎯", "🔖", "💬" } },
+    { tab = "✿", symbols = { "⚑", "♥", "★", "☠", "⚠", "✿", "☂", "☀", "☾", "⚡", "♪", "✎", "☺", "☹", "✝", "⚔", "♛", "☕", "⌛", "⚓", "⚖", "✓", "✗", "❄" } },
 }
 
 -- The saved tags in order, and each one's symbol
+local tags_cache
 local function load_tags()
+    if tags_cache then
+        local list, sym = {}, {}
+        for i, t in ipairs(tags_cache[1]) do list[i] = t end
+        for k, v in pairs(tags_cache[2]) do sym[k] = v end
+        return list, sym
+    end
     local list, sym = {}, {}
     for _, line in ipairs(read_lines(TAGS)) do
         local tag, s = line:match("^(%S+)%s*(.*)$")
@@ -63,6 +87,7 @@ local function load_tags()
             if s ~= "" then sym[tag] = s end
         end
     end
+    tags_cache = { list, sym }
     return list, sym
 end
 
@@ -74,6 +99,7 @@ local function save_tags(list, sym)
     end
     f:close()
     os.rename(TAGS .. ".tmp", TAGS)
+    tags_cache = nil
 end
 
 local function remember(tag, symbol)
@@ -137,16 +163,32 @@ end
 
 local show_tags
 
-local function pick_symbol(hl, index, tag)
+-- Choose a tag's symbol, a tab of them at a time; then() runs after choosing or cancelling
+local function symbol_picker(tag, after, tab)
+    tab = tab or 1
     local dialog
-    local buttons, row = {}, {}
-    for _, s in ipairs(SYMBOLS) do
+    local buttons = {}
+    local tabs = {}
+    for i, t in ipairs(SYMBOL_TABS) do
+        table.insert(tabs, {
+            text = i == tab and ("[ " .. t.tab .. " ]") or t.tab,
+            callback = function()
+                if i ~= tab then
+                    UIManager:close(dialog)
+                    symbol_picker(tag, after, i)
+                end
+            end,
+        })
+    end
+    table.insert(buttons, tabs)
+    local row = {}
+    for _, s in ipairs(SYMBOL_TABS[tab].symbols) do
         table.insert(row, {
             text = s,
             callback = function()
                 UIManager:close(dialog)
                 remember(tag, s)
-                show_tags(hl, index)
+                after()
             end,
         })
         if #row == 6 then
@@ -154,11 +196,17 @@ local function pick_symbol(hl, index, tag)
             row = {}
         end
     end
+    if #row > 0 then table.insert(buttons, row) end
     table.insert(buttons, {
-        { text = "No symbol", callback = function() UIManager:close(dialog); remember(tag, false); show_tags(hl, index) end },
+        { text = "No symbol", callback = function() UIManager:close(dialog); remember(tag, false); after() end },
+        { text = "Cancel", callback = function() UIManager:close(dialog); after() end },
     })
-    dialog = ButtonDialog:new{ title = "Symbol for #" .. tag, buttons = buttons }
+    dialog = ButtonDialog:new{ title = "Symbol for #" .. tag, title_align = "center", buttons = buttons }
     UIManager:show(dialog)
+end
+
+local function pick_symbol(hl, index, tag)
+    symbol_picker(tag, function() show_tags(hl, index) end)
 end
 
 local function new_tag(hl, index)
@@ -474,18 +522,7 @@ local function delete_tag(ui, tag)
 end
 
 local function symbol_for(ui, tag)
-    local dialog
-    local buttons, row = {}, {}
-    for _, s in ipairs(SYMBOLS) do
-        table.insert(row, { text = s, callback = function() UIManager:close(dialog); remember(tag, s); manage_tags(ui) end })
-        if #row == 6 then
-            table.insert(buttons, row)
-            row = {}
-        end
-    end
-    table.insert(buttons, { { text = "No symbol", callback = function() UIManager:close(dialog); remember(tag, false); manage_tags(ui) end } })
-    dialog = ButtonDialog:new{ title = "Symbol for #" .. tag, buttons = buttons }
-    UIManager:show(dialog)
+    symbol_picker(tag, function() manage_tags(ui) end)
 end
 
 local function new_tag_only(ui)
@@ -584,6 +621,38 @@ function Goto:addToMainMenu(menu_items)
     }
 end
 
+-- Tag symbols in the margin beside each tagged highlight's first line (reflowable books)
+function Goto:paintTo(bb, x, y)
+    local view = self.ui.view
+    local boxes = view.highlight and view.highlight.visible_boxes
+    if self.ui.paging or not boxes or #boxes == 0 then return end
+    local _, sym = load_tags()
+    local first = {}
+    for _, box in ipairs(boxes) do
+        local f = first[box.index]
+        if box.rect and (not f or box.rect.y < f.y) then first[box.index] = box.rect end
+    end
+    local margins = self.ui.document:getPageMargins()
+    local screen_w = view.dimen and view.dimen.w or bb:getWidth()
+    for index, rect in pairs(first) do
+        local item = self.ui.annotation.annotations[index]
+        local marks = {}
+        for found in (item and item.note or ""):gmatch("#([%w_%-]+)") do
+            local s = sym[found:lower()]
+            if s and #marks < 2 then table.insert(marks, s) end
+        end
+        if #marks > 0 then
+            local w = TextWidget:new{ text = table.concat(marks), face = Font:getFace("infofont", 15), padding = 0 }
+            local size = w:getSize()
+            local gap = math.floor((margins.right - size.w) / 2)
+            local mx = screen_w - margins.right + math.max(gap, 2)
+            if mx + size.w > screen_w then mx = screen_w - size.w - 2 end
+            w:paintTo(bb, x + mx, y + rect.y + math.floor((rect.h - size.h) / 2))
+            w:free()
+        end
+    end
+end
+
 function Goto:onReaderReady()
     local lines = read_lines(GOTO)
     os.remove(GOTO)
@@ -598,7 +667,11 @@ end
 local orig_ui_init = ReaderUI.init
 ReaderUI.init = function(self, ...)
     orig_ui_init(self, ...)
-    local ok, err = pcall(function() self:registerModule("kuigoto", Goto:new{ ui = self }) end)
+    local ok, err = pcall(function()
+        local m = Goto:new{ ui = self }
+        self:registerModule("kuigoto", m)
+        self.view:registerViewModule("kuigoto", m)
+    end)
     if not ok then logger.warn("KUI highlights: no opening at highlights,", err) end
 end
 

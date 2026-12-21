@@ -18,6 +18,10 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Noto Emoji (black-and-white emoji for highlight tags), from google/fonts at a fixed commit
+NOTO_EMOJI_URL="https://github.com/google/fonts/raw/b979dba422e445492b0eb9951ac52ee0b4d648c3/ofl/notoemoji"
+NOTO_EMOJI_SHA256="de6c18832938afc99caf132b39d6a30a19bac7f2e812e28db2535b4608d27551"
+
 HOST=""
 SSH_KEY=""
 TAILSCALE_HOSTNAME="kindle-pw5"
@@ -296,7 +300,7 @@ if want_phase reader; then
     echo "  closing a book returns to KUI. Create /mnt/us/KOREADER_FULL to switch it off."
     if ask "Install the KOReader reading-mode patch?" "y"; then
         if [ "$DRY_RUN" -eq 1 ]; then
-            echo "  [dry-run] Would upload koreader/patches/2-kui-*.lua and koreader/icons/kui.*.svg"
+            echo "  [dry-run] Would upload koreader/patches/2-kui-*.lua, koreader/icons/kui.*.svg and the Noto Emoji font"
         else
             for patch in 2-kui-reading-mode.lua 2-kui-goal.lua 2-kui-highlights.lua; do
                 rsh "mkdir -p /mnt/us/koreader/patches && cat > /mnt/us/koreader/patches/$patch && sync" \
@@ -304,6 +308,21 @@ if want_phase reader; then
             done
             tar -cf - -C "$ROOT_DIR/koreader/icons" $(cd "$ROOT_DIR/koreader/icons" && ls kui.*.svg) \
                 | rsh 'mkdir -p /mnt/us/koreader/icons && tar -xf - -C /mnt/us/koreader/icons && sync'
+            # Black-and-white emoji for tag symbols (Noto Emoji, OFL), pinned and checked
+            emoji_dir="$ROOT_DIR/local/fonts"
+            mkdir -p "$emoji_dir"
+            if [ ! -f "$emoji_dir/NotoEmoji-Regular.ttf" ]; then
+                curl -fsSL -o "$emoji_dir/NotoEmoji-Regular.ttf.part" "$NOTO_EMOJI_URL/NotoEmoji%5Bwght%5D.ttf" \
+                    && curl -fsSL -o "$emoji_dir/NotoEmoji-OFL.txt" "$NOTO_EMOJI_URL/OFL.txt" \
+                    && echo "$NOTO_EMOJI_SHA256  $emoji_dir/NotoEmoji-Regular.ttf.part" | sha256sum -c --quiet \
+                    && mv "$emoji_dir/NotoEmoji-Regular.ttf.part" "$emoji_dir/NotoEmoji-Regular.ttf"
+            fi
+            if [ -f "$emoji_dir/NotoEmoji-Regular.ttf" ]; then
+                tar -cf - -C "$emoji_dir" NotoEmoji-Regular.ttf NotoEmoji-OFL.txt \
+                    | rsh 'mkdir -p /mnt/us/koreader/fonts/noto && tar -xf - -C /mnt/us/koreader/fonts/noto && sync'
+            else
+                echo "  !! Could not fetch Noto Emoji; tags can still use FreeSerif's symbols."
+            fi
             echo "  -> Installed; takes effect the next time KOReader opens a book."
         fi
     fi
