@@ -1,8 +1,10 @@
 //! The pages behind "Your reading": shelf, garden, stamps, bingo, series, year, this month,
 //! a book to try next, and the page a finished book gets. Each is drawn from `game::Game`.
+//! A book's highlights, opened from its details, are a page here too.
 
 use crate::fb::{Fonts, Framebuffer, Rect};
 use crate::game::{self, Finished, Icon, Plant, SeriesPath};
+use crate::notes::Note;
 use crate::stats::{self, civil_from_days, days_from_civil};
 use crate::*;
 use std::path::PathBuf;
@@ -18,6 +20,7 @@ pub enum Page {
     Month,
     Pick,
     Finish,
+    Highlights,
 }
 
 /// The tiles on "Your reading", in order; a swipe moves between the first seven.
@@ -39,6 +42,9 @@ pub struct Pages {
     /// The finished book on show
     pub finish: Option<String>,
     pub picked: Option<Details>,
+    /// The book whose highlights are on show, and where each screenful of them starts
+    pub notes: Option<(Book, Vec<Note>)>,
+    note_screens: Vec<usize>,
     roll: u64,
 }
 
@@ -75,7 +81,7 @@ const DARK: u8 = 68;
 
 impl Pages {
     pub fn new() -> Self {
-        Self { page: Page::Shelf, sub: 0, finish: None, picked: None, roll: 0 }
+        Self { page: Page::Shelf, sub: 0, finish: None, picked: None, notes: None, note_screens: vec![0], roll: 0 }
     }
 
     pub fn open(&mut self, page: Page) {
@@ -83,8 +89,35 @@ impl Pages {
         self.sub = 0;
     }
 
-    /// Move to the neighbouring page; false at either end.
+    /// Show a book's highlights, split into screenfuls at this text size.
+    pub fn open_notes(&mut self, fonts: &Fonts, book: &Book, notes: Vec<Note>, us: f32) {
+        let mut screens = vec![0];
+        let mut y = NOTES_TOP;
+        let height = |i: usize, first: bool| draw_note(None, fonts, &notes[i], show_chapter(&notes, i, first), 0, us);
+        for i in 0..notes.len() {
+            let mut h = height(i, y == NOTES_TOP);
+            if y > NOTES_TOP && y + h > NOTES_BOTTOM {
+                screens.push(i);
+                y = NOTES_TOP;
+                h = height(i, true);
+            }
+            y += h;
+        }
+        self.notes = Some((book.clone(), notes));
+        self.note_screens = screens;
+        self.open(Page::Highlights);
+    }
+
+    /// Move to the neighbouring page, or a book's next screenful of highlights; false at either end.
     pub fn swipe(&mut self, forward: bool) -> bool {
+        if self.page == Page::Highlights {
+            let n = self.note_screens.len();
+            return match forward {
+                true if self.sub + 1 < n => { self.sub += 1; true }
+                false if self.sub > 0 => { self.sub -= 1; true }
+                _ => false,
+            };
+        }
         let Some(i) = TILES[..7].iter().position(|p| *p == self.page) else { return false };
         let j = if forward { i + 1 } else { i.wrapping_sub(1) };
         if j >= 7 {
@@ -108,6 +141,7 @@ impl Pages {
             Page::Shelf => spines(g).last().map_or(1, |s| s.0 + 1),
             Page::Garden => g.garden.len().div_ceil(PLANTS).max(1),
             Page::Series => g.paths.len().div_ceil(PATHS).max(1),
+            Page::Highlights => self.note_screens.len(),
             Page::Year => {
                 let year = |d: i64| civil_from_days(d).0;
                 let first = rv.stats.per_day.keys().min().map_or(rv.stats.today, |d| *d);
@@ -162,10 +196,6 @@ fn unit(seed: u64, k: u64) -> f32 {
 
 fn seed_of(s: &str) -> u64 {
     s.bytes().fold(11, |h, b| game::mix(h ^ b as u64))
-}
-
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 fn day_month(day: i64) -> String {
@@ -247,7 +277,7 @@ pub fn tile_text(page: Page, rv: &ReadingView) -> (&'static str, String) {
             ("This month", stats::fmt_hours(this.last().copied().unwrap_or(0)))
         }
         Page::Pick => ("Pick for me", "Draw a card".into()),
-        Page::Finish => ("", String::new()),
+        Page::Finish | Page::Highlights => ("", String::new()),
     }
 }
 
@@ -269,6 +299,7 @@ pub fn draw(fb: &mut Framebuffer, fonts: &Fonts, layout: &Layout, rv: &ReadingVi
         Page::Month => "THIS MONTH AND LAST".into(),
         Page::Pick => "PICK FOR ME".into(),
         Page::Finish => "FINISHED".into(),
+        Page::Highlights => "HIGHLIGHTS".into(),
     };
     draw_chevron(fb, (SHEET.x + 50) as f32, (SHEET.y + 53) as f32, 13.0, -1.0, 2.4, INK);
     draw_section_head(fb, fonts, &title, IN_X + 34, SHEET.y + 60, DONE.x - 24, 21.0 * us);
@@ -284,6 +315,7 @@ pub fn draw(fb: &mut Framebuffer, fonts: &Fonts, layout: &Layout, rv: &ReadingVi
         Page::Month => draw_month(fb, fonts, rv, books, us),
         Page::Pick => draw_pick(fb, fonts, rv, us),
         Page::Finish => draw_finish(fb, fonts, rv, books, us),
+        Page::Highlights => draw_highlights(fb, fonts, pg, us),
     }
 
     let n = pg.screens(rv);
@@ -1007,3 +1039,87 @@ fn draw_finish(fb: &mut Framebuffer, fonts: &Fonts, rv: &ReadingView, books: &[&
         }
     }
 }
+
+// ---------------------------------------------------------------- a book's highlights
+
+const NOTES_TOP: i32 = TOP + 150;
+const NOTES_BOTTOM: i32 = FOOT - 20;
+
+/// A chapter heading goes over the first highlight in each chapter, and at the top of each screen.
+fn show_chapter(notes: &[Note], i: usize, first_on_screen: bool) -> bool {
+    notes[i].chapter.is_some() && (first_on_screen || notes[i - 1].chapter != notes[i].chapter)
+}
+
+/// Draws one highlight from `y` (or only measures it, without a framebuffer); returns its height.
+fn draw_note(mut fb: Option<&mut Framebuffer>, fonts: &Fonts, n: &Note, chapter: bool, y: i32, us: f32) -> i32 {
+    let mut at = y;
+    if let (true, Some(c)) = (chapter, &n.chapter) {
+        if let Some(fb) = fb.as_deref_mut() {
+            let label: String = c.chars().take(60).collect();
+            draw_caps(fb, fonts, &label, IN_X, at + 30, 19.0 * us, MUTED);
+        }
+        at += 66;
+    }
+    let px = 31.0 * us;
+    let step = (px * 1.38) as i32;
+    for l in wrap_text(&fonts.serif, &n.text, px, IN_W, 20) {
+        at += step;
+        if let Some(fb) = fb.as_deref_mut() {
+            fb.draw_text(&fonts.serif, &l, IN_X, at, px, INK, 0.0, Some(IN_W));
+        }
+    }
+    if let Some(note) = &n.note {
+        let npx = 27.0 * us;
+        let nstep = (npx * 1.38) as i32;
+        let top = at + 18;
+        at += 12;
+        for l in wrap_text(&fonts.serif_italic, note, npx, IN_W - 30, 8) {
+            at += nstep;
+            if let Some(fb) = fb.as_deref_mut() {
+                fb.draw_text(&fonts.serif_italic, &l, IN_X + 30, at, npx, SUBTLE, 0.0, Some(IN_W - 30));
+            }
+        }
+        if let Some(fb) = fb.as_deref_mut() {
+            fb.fill_rect(Rect::new(IN_X + 4, top, 3, at - top + 10), INK);
+        }
+    }
+    let meta: Vec<String> = n.page.map(|p| format!("Page {p}")).into_iter().chain(n.day.as_deref().map(full_date)).collect();
+    if !meta.is_empty() {
+        at += (34.0 * us) as i32;
+        if let Some(fb) = fb {
+            fb.draw_text(&fonts.serif_italic, &meta.join("  ·  "), IN_X, at, 22.0 * us, MUTED, 0.0, Some(IN_W));
+        }
+    }
+    at + 46 - y
+}
+
+fn full_date(ymd: &str) -> String {
+    match stats::parse_ymd(ymd).map(civil_from_days) {
+        Some((y, m, d)) => format!("{d} {} {y}", MONTH_NAMES[(m as usize).clamp(1, 12) - 1]),
+        None => ymd.to_string(),
+    }
+}
+
+fn draw_highlights(fb: &mut Framebuffer, fonts: &Fonts, pg: &Pages, us: f32) {
+    let Some((book, notes)) = &pg.notes else { return };
+    let tpx = 42.0 * us;
+    fb.draw_text(&fonts.serif_bold, &book.title, IN_X, TOP + 36, tpx, INK, 0.0, Some(IN_W));
+    let with_notes = notes.iter().filter(|n| n.note.is_some()).count();
+    let mut sub = vec![book.author.clone(), plural(notes.len(), "highlight", "highlights")];
+    if with_notes > 0 {
+        sub.push(plural(with_notes, "note", "notes"));
+    }
+    fb.draw_text(&fonts.serif_italic, &sub.join("  ·  "), IN_X, TOP + 88, 27.0 * us, SUBTLE, 0.0, Some(IN_W));
+    fb.hline(IN_X, TOP + 118, IN_W, 1, HAIRLINE);
+    if notes.is_empty() {
+        empty_note(fb, fonts, "Nothing highlighted in this book yet.", TOP + 400, us);
+        return;
+    }
+    let start = pg.note_screens.get(pg.sub).copied().unwrap_or(0);
+    let end = pg.note_screens.get(pg.sub + 1).copied().unwrap_or(notes.len());
+    let mut y = NOTES_TOP;
+    for i in start..end {
+        y += draw_note(Some(&mut *fb), fonts, &notes[i], show_chapter(notes, i, i == start), y, us);
+    }
+}
+

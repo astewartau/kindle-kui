@@ -5,6 +5,7 @@ mod fb;
 mod game;
 mod gencover;
 mod input;
+mod notes;
 mod pages;
 mod stats;
 mod sys;
@@ -86,6 +87,7 @@ struct Details {
     book: Book,
     info: covers::BookDetails,
     size_bytes: u64,
+    notes: Vec<notes::Note>,
     confirm_remove: bool,
 }
 
@@ -95,6 +97,7 @@ impl Details {
             book: book.clone(),
             info: covers::load_book_details(&book.path),
             size_bytes: std::fs::metadata(&book.path).map(|m| m.len()).unwrap_or(0),
+            notes: notes::book_notes(&book.path),
             confirm_remove: false,
         }
     }
@@ -1746,10 +1749,12 @@ fn draw_stats_sheet(fb: &mut Framebuffer, fonts: &Fonts, layout: &Layout, rv: &R
     }
 }
 
-/// Details sheet geometry: a card under the masthead with three actions along its foot.
+/// Details sheet geometry: a card under the masthead with three actions along its foot,
+/// and above them a row leading to the book's highlights.
 struct DetailsLayout {
     sheet: Rect,
     done: Rect,
+    notes: Rect,
     open: Rect,
     finish: Rect,
     remove: Rect,
@@ -1764,6 +1769,7 @@ fn details_layout() -> DetailsLayout {
     DetailsLayout {
         sheet,
         done,
+        notes: Rect::new(bx, by - 12 - 84, sheet.w - 80, 84),
         open: Rect::new(bx, by, bw, 76),
         finish: Rect::new(bx + bw + 24, by, bw, 76),
         remove: Rect::new(bx + (bw + 24) * 2, by, bw, 76),
@@ -1806,6 +1812,14 @@ fn details_time_line(d: &Details, st: &ReadingStats) -> String {
         }
         None => lead,
     }
+}
+
+fn act_px(us: f32) -> f32 {
+    27.0 * us
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 fn draw_details_sheet(fb: &mut Framebuffer, fonts: &Fonts, layout: &Layout, rv: &ReadingView) {
@@ -1863,7 +1877,8 @@ fn draw_details_sheet(fb: &mut Framebuffer, fonts: &Fonts, layout: &Layout, rv: 
     fb.hline(bx, top - 4, bw, 1, HAIRLINE);
     let blurb_px = 27.0 * us;
     let step = (blurb_px * 1.42) as i32;
-    let room = dl.open.y - 30 - (top + 44);
+    let bottom = if d.notes.is_empty() { dl.open.y - 12 } else { dl.notes.y };
+    let room = bottom - 18 - (top + 44);
     let max_lines = (room / step).max(1) as usize;
     let mut by = top + 44;
     match &d.info.description {
@@ -1878,9 +1893,22 @@ fn draw_details_sheet(fb: &mut Framebuffer, fonts: &Fonts, layout: &Layout, rv: 
         }
     }
 
+    if !d.notes.is_empty() {
+        let r = dl.notes;
+        fb.hline(bx, r.y, bw, 1, HAIRLINE);
+        let with_notes = d.notes.iter().filter(|n| n.note.is_some()).count();
+        let mut what = vec![plural(d.notes.len(), "highlight", "highlights")];
+        if with_notes > 0 {
+            what.push(plural(with_notes, "note", "notes"));
+        }
+        let base = r.y + 54;
+        let link_x = draw_link_right(fb, fonts, r, "See them all", base, act_px(us));
+        fb.draw_text(&fonts.serif, &what.join("  ·  "), r.x, base, act_px(us), INK, 0.0, Some(link_x - r.x - 24));
+    }
+
     // Actions as type, divided by hairlines; Remove asks for a second tap
     fb.hline(bx, dl.open.y - 12, bw, 1, HAIRLINE);
-    let act_px = 27.0 * us;
+    let act_px = act_px(us);
     draw_action(fb, fonts, dl.open, "Open", true, act_px);
     draw_action(fb, fonts, dl.finish, if b.finished { "Mark as unread" } else { "Mark as finished" }, false, act_px);
     if d.confirm_remove {
@@ -2202,6 +2230,27 @@ fn sample_quotes() -> Vec<Highlight> {
     ]
 }
 
+/// A book's highlights for the simulator and previews: two screenfuls, some with notes.
+fn sample_notes() -> Vec<notes::Note> {
+    let n = |chapter: &str, page: u32, day: &str, text: &str, note: Option<&str>| notes::Note {
+        text: text.into(),
+        note: note.map(str::to_string),
+        chapter: Some(chapter.into()),
+        page: Some(page),
+        day: Some(day.into()),
+    };
+    vec![
+        n("1. Warriors in the Mist", 9, "2026-11-28", "The island was all mountain, and the village sat on its shoulder like a bird that had stopped to rest and never left.", None),
+        n("1. Warriors in the Mist", 14, "2026-11-28", "He learned the names of things the way other boys learned to throw stones: quickly, and without asking whether he should.", Some("This is the whole book in one line.")),
+        n("2. The Shadow", 31, "2026-11-30", "To hear, one must be silent. The old mage said it twice, and the second time the boy finally stopped talking long enough to notice the rain.", None),
+        n("2. The Shadow", 38, "2026-12-01", "A gift used too early is not a gift but a debt, and the world keeps careful accounts.", Some("Compare with the scene on the cliff later. Same idea, but he has to pay it back himself this time.")),
+        n("3. The School for Wizards", 52, "2026-12-03", "There were more books than he had seen in his whole life, and every one of them seemed to be waiting for him in particular.", None),
+        n("3. The School for Wizards", 61, "2026-12-03", "Pride is a fine coat in fair weather. In a storm it is only something else to carry.", None),
+        n("4. The Loosing of the Shadow", 77, "2026-12-06", "The dark did not rush in. It simply arrived, the way evening arrives, as if it had always been on its way.", Some("Chills.")),
+        n("5. The Dragon of Pendor", 103, "2026-12-09", "He spoke to the dragon as one speaks to a neighbour across a fence, and the dragon, being old and bored, listened.", None),
+    ]
+}
+
 /// The simulator's rewards: its finished books, plus some finished long ago.
 fn sample_game(st: &ReadingStats, books: &[Book], recent: Option<&Book>, quotes: &[Highlight]) -> (Game, Vec<Highlight>) {
     let all: Vec<&Book> = books.iter().chain(recent).collect();
@@ -2304,6 +2353,7 @@ fn run_preview(out_dir: &str) {
         description: Some("Ged was the greatest sorcerer in Earthsea, but in his youth he was the reckless Sparrowhawk. In his hunger for power and knowledge, he tampered with long-held secrets and loosed a terrible shadow upon the world. This is the tale of his testing, how he mastered the mighty words of power, tamed an ancient dragon, and crossed death's threshold to restore the balance.".to_string()),
         words: Some(59_310),
     };
+    details.notes = sample_notes();
     let rv_d = ReadingView { details: Some(&details), ..rv };
     render_all(&mut fb, &fonts, &l_list, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Details, None, Some(quote), qpos, false, &rv_d);
     fb.save_png(&dir.join("12-book-details.png")).expect("save details");
@@ -2320,6 +2370,15 @@ fn run_preview(out_dir: &str) {
         render_all(&mut fb, &fonts, &l_xl, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Page, None, Some(quote), qpos, false, &rv_p);
         fb.save_png(&dir.join(format!("{name}.png"))).expect("save page");
     }
+    pages.open_notes(&fonts, &details.book, details.notes.clone(), TextSize::Large.ui_scale());
+    for (sub, name) in ["24-highlights", "25-highlights-more"].into_iter().enumerate() {
+        pages.sub = sub;
+        let rv_h = ReadingView {
+            stats: &reading, goal: 12, daily: 30, details: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: None,
+        };
+        render_all(&mut fb, &fonts, &l_list, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Page, None, Some(quote), qpos, false, &rv_h);
+        fb.save_png(&dir.join(format!("{name}.png"))).expect("save highlights");
+    }
 
     bt.preview_pairing();
     let st_bt = SysStatus { bt_on: true, ..status.clone() };
@@ -2331,7 +2390,7 @@ fn run_preview(out_dir: &str) {
         render_all(&mut fb, &fonts, &l, &st_bt, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Bluetooth, None, Some(quote), qpos, false, &rv_b);
         fb.save_png(&dir.join(name)).expect("save bluetooth");
     }
-    println!("Wrote 23 preview PNGs to {out_dir}");
+    println!("Wrote 25 preview PNGs to {out_dir}");
 }
 
 /// The reading pages drawn from this machine's own library and reading log, changing neither.
@@ -2470,7 +2529,9 @@ fn run_sim_pipe(frame_path: &str) {
                     layout.book_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, i)| books[i].clone())
                 };
                 if let Some(book) = hit {
-                    details = Some(Details::load(&book));
+                    let mut d = Details::load(&book);
+                    d.notes = sample_notes();
+                    details = Some(d);
                     overlay = Overlay::Details;
                 }
             }
@@ -2519,6 +2580,7 @@ fn run_sim_pipe(frame_path: &str) {
                     let hit = pg.tap(x, y, &sim_view!());
                     pages = pg;
                     match hit {
+                        PageTap::Back if pages.page == Page::Highlights => overlay = Overlay::Details,
                         PageTap::Back => overlay = Overlay::Stats,
                         PageTap::Close | PageTap::Open(_) => overlay = Overlay::None,
                         PageTap::DrawAgain => {
@@ -2535,7 +2597,10 @@ fn run_sim_pipe(frame_path: &str) {
                 } else if overlay == Overlay::Details {
                     let dl = details_layout();
                     if let Some(d) = details.as_mut() {
-                        if dl.finish.contains(x, y) {
+                        if !d.notes.is_empty() && dl.notes.contains(x, y) {
+                            pages.open_notes(&fonts, &d.book, d.notes.clone(), text_size.ui_scale().min(1.12));
+                            overlay = Overlay::Page;
+                        } else if dl.finish.contains(x, y) {
                             d.book.finished = !d.book.finished;
                             d.confirm_remove = false;
                         } else if dl.remove.contains(x, y) {
@@ -3149,6 +3214,7 @@ fn main() {
                     match hit {
                         PageTap::Ignored => continue,
                         PageTap::Changed => {}
+                        PageTap::Back if pages.page == Page::Highlights => overlay = Overlay::Details,
                         PageTap::Back => overlay = Overlay::Stats,
                         PageTap::Close => overlay = Overlay::None,
                         PageTap::Open(path) => {
@@ -3185,6 +3251,13 @@ fn main() {
                         repaint!(RefreshMode::PartialGl16);
                         continue;
                     };
+                    if !d.notes.is_empty() && dl.notes.contains(x, y) {
+                        flash_tap_feedback(&mut fb, dl.notes);
+                        pages.open_notes(&fonts, &d.book, d.notes.clone(), prefs.text_size.ui_scale().min(1.12));
+                        overlay = Overlay::Page;
+                        repaint!(RefreshMode::PartialGl16);
+                        continue;
+                    }
                     if dl.open.contains(x, y) {
                         let path = d.book.path.clone();
                         flash_tap_feedback(&mut fb, dl.open);
