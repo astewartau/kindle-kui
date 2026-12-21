@@ -18,6 +18,7 @@ const ABS_MT_POSITION_Y: u16 = 0x36;
 const ABS_MT_TRACKING_ID: u16 = 0x39;
 
 const LONG_PRESS: Duration = Duration::from_millis(550);
+const TAP_MAX: Duration = Duration::from_millis(400);
 
 const EVIOCGABS_MT_X: libc::Ioctl = 0x8018_4575u32 as libc::Ioctl;
 const EVIOCGABS_MT_Y: libc::Ioctl = 0x8018_4576u32 as libc::Ioctl;
@@ -365,9 +366,14 @@ impl TouchInput {
                                 return Ok(TouchEvent::SwipeRight { y: mid_y });
                             }
                         }
+                        // A tap is short and still: a finger that slid, or lingered without reaching a
+                        // long press, was not meant as one
+                        if dx.abs() >= 40 || dy.abs() >= 40 || self.down_at.elapsed() >= TAP_MAX {
+                            continue;
+                        }
                         return Ok(TouchEvent::Tap {
-                            x: self.cur_x,
-                            y: self.cur_y,
+                            x: self.start_x,
+                            y: self.start_y,
                         });
                     }
                 }

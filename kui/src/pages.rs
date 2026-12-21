@@ -4,7 +4,8 @@
 
 use crate::fb::{Fonts, Framebuffer, Rect};
 use crate::game::{self, Finished, Icon, Plant, SeriesPath};
-use crate::notes::Note;
+use crate::notes::{self, Note};
+use std::collections::HashMap;
 use crate::stats::{self, civil_from_days, days_from_civil};
 use crate::*;
 use std::path::PathBuf;
@@ -42,9 +43,8 @@ pub struct Pages {
     /// The finished book on show
     pub finish: Option<String>,
     pub picked: Option<Details>,
-    /// The book whose highlights are on show, and where each screenful of them starts
-    pub notes: Option<(Book, Vec<Note>)>,
-    note_screens: Vec<usize>,
+    /// The book whose highlights are on show
+    pub notes: Option<NotesView>,
     roll: u64,
 }
 
@@ -57,6 +57,10 @@ pub enum PageTap {
     Open(PathBuf),
     DrawAgain,
     NextQuote,
+    /// Open the book at a highlight's position
+    OpenAt(PathBuf, String),
+    /// Show only highlights with this tag, or all
+    Filter(Option<String>),
 }
 
 const SHEET: Rect = Rect { x: MARGIN, y: STATUS_H + 20, w: CONTENT_W, h: 1440 };
@@ -81,7 +85,7 @@ const DARK: u8 = 68;
 
 impl Pages {
     pub fn new() -> Self {
-        Self { page: Page::Shelf, sub: 0, finish: None, picked: None, notes: None, note_screens: vec![0], roll: 0 }
+        Self { page: Page::Shelf, sub: 0, finish: None, picked: None, notes: None, roll: 0 }
     }
 
     pub fn open(&mut self, page: Page) {
@@ -89,34 +93,42 @@ impl Pages {
         self.sub = 0;
     }
 
-    /// Show a book's highlights, split into screenfuls at this text size, at the screen
-    /// holding the passage that starts with `at` if one is given.
+    /// Show a book's highlights at this text size, at the screen holding the passage that
+    /// contains `at` if one is given, which is marked.
     pub fn open_notes(&mut self, fonts: &Fonts, book: &Book, notes: Vec<Note>, us: f32, at: Option<&str>) {
-        let mut screens = vec![0];
-        let mut y = NOTES_TOP;
-        let height = |i: usize, first: bool| draw_note(None, fonts, &notes[i], show_chapter(&notes, i, first), 0, us);
-        for i in 0..notes.len() {
-            let mut h = height(i, y == NOTES_TOP);
-            if y > NOTES_TOP && y + h > NOTES_BOTTOM {
-                screens.push(i);
-                y = NOTES_TOP;
-                h = height(i, true);
-            }
-            y += h;
-        }
-        let found = at.and_then(|t| notes.iter().position(|n| n.text.contains(t)));
-        self.notes = Some((book.clone(), notes));
+        let focus = at.and_then(|t| notes.iter().position(|n| n.text.contains(t)));
+        let mut v = NotesView {
+            book: book.clone(),
+            tags: notes::tag_counts(&notes),
+            symbols: notes::tag_symbols(),
+            notes,
+            filter: None,
+            focus,
+            us,
+            screens: Vec::new(),
+            chips: Vec::new(),
+        };
+        v.lay_out(fonts);
         self.open(Page::Highlights);
-        if let Some(i) = found {
-            self.sub = screens.iter().rposition(|s| *s <= i).unwrap_or(0);
+        if let Some(i) = focus {
+            self.sub = v.screens.iter().position(|s| s.iter().any(|(j, _)| *j == i)).unwrap_or(0);
         }
-        self.note_screens = screens;
+        self.notes = Some(v);
+    }
+
+    /// Show only the highlights with this tag, or all of them.
+    pub fn filter_notes(&mut self, fonts: &Fonts, tag: Option<String>) {
+        if let Some(v) = self.notes.as_mut() {
+            v.filter = tag;
+            v.lay_out(fonts);
+            self.sub = 0;
+        }
     }
 
     /// Move to the neighbouring page, or a book's next screenful of highlights; false at either end.
     pub fn swipe(&mut self, forward: bool) -> bool {
         if self.page == Page::Highlights {
-            let n = self.note_screens.len();
+            let n = self.screens_of_notes();
             return match forward {
                 true if self.sub + 1 < n => { self.sub += 1; true }
                 false if self.sub > 0 => { self.sub -= 1; true }
@@ -146,7 +158,7 @@ impl Pages {
             Page::Shelf => spines(g).last().map_or(1, |s| s.0 + 1),
             Page::Garden => g.garden.len().div_ceil(PLANTS).max(1),
             Page::Series => g.paths.len().div_ceil(PATHS).max(1),
-            Page::Highlights => self.note_screens.len(),
+            Page::Highlights => self.screens_of_notes(),
             Page::Year => {
                 let year = |d: i64| civil_from_days(d).0;
                 let first = rv.stats.per_day.keys().min().map_or(rv.stats.today, |d| *d);
@@ -154,6 +166,10 @@ impl Pages {
             }
             _ => 1,
         }
+    }
+
+    fn screens_of_notes(&self) -> usize {
+        self.notes.as_ref().map_or(1, |v| v.screens.len().max(1))
     }
 
     pub fn tap(&mut self, x: i32, y: i32, rv: &ReadingView) -> PageTap {
@@ -169,8 +185,19 @@ impl Pages {
                 return self.picked.as_ref().map_or(PageTap::Ignored, |d| PageTap::Open(d.book.path.clone()));
             }
             Page::Finish if QUOTE.contains(x, y) => return PageTap::NextQuote,
-            Page::Highlights if OPEN_BOOK.contains(x, y) => {
-                return self.notes.as_ref().map_or(PageTap::Ignored, |(b, _)| PageTap::Open(b.path.clone()));
+            Page::Highlights => {
+                if let Some(v) = &self.notes {
+                    if OPEN_BOOK.contains(x, y) {
+                        return PageTap::Open(v.book.path.clone());
+                    }
+                    if let Some((_, tag)) = v.chips.iter().find(|(r, _)| r.contains(x, y)) {
+                        return if *tag == v.filter { PageTap::Ignored } else { PageTap::Filter(tag.clone()) };
+                    }
+                    let hit = v.screens.get(self.sub).and_then(|s| s.iter().find(|(_, r)| r.contains(x, y)));
+                    if let Some(pos) = hit.and_then(|(i, _)| v.notes[*i].pos.clone()) {
+                        return PageTap::OpenAt(v.book.path.clone(), pos);
+                    }
+                }
             }
             _ => {}
         }
@@ -1050,17 +1077,110 @@ fn draw_finish(fb: &mut Framebuffer, fonts: &Fonts, rv: &ReadingView, books: &[&
 
 // ---------------------------------------------------------------- a book's highlights
 
-const NOTES_TOP: i32 = TOP + 150;
+/// A book's highlights as laid out on the page: which are shown, and where.
+pub struct NotesView {
+    pub book: Book,
+    notes: Vec<Note>,
+    /// Each tag and how many highlights carry it; each tag's symbol
+    tags: Vec<(String, usize)>,
+    pub symbols: HashMap<String, String>,
+    filter: Option<String>,
+    /// The highlight that was tapped to get here
+    focus: Option<usize>,
+    us: f32,
+    /// Each screenful: the highlights on it and where each is
+    screens: Vec<Vec<(usize, Rect)>>,
+    /// The tag buttons along the top: None shows them all
+    chips: Vec<(Rect, Option<String>)>,
+}
+
+const CHIP_H: i32 = 58;
+const CHIPS_Y: i32 = TOP + 138;
 const OPEN_BOOK: Rect = Rect { x: IN_X + IN_W - 240, y: TOP + 40, w: 240, h: 76 };
+
+impl NotesView {
+    fn chip_label(&self, tag: &Option<String>) -> (Option<&str>, String) {
+        match tag {
+            None => (None, format!("All  {}", self.notes.len())),
+            Some(t) => {
+                let n = self.tags.iter().find(|(k, _)| k == t).map_or(0, |c| c.1);
+                (self.symbols.get(t).map(String::as_str), format!("#{t}  {n}"))
+            }
+        }
+    }
+
+    fn lay_out(&mut self, fonts: &Fonts) {
+        let us = self.us;
+        // Tag buttons, at most two rows of them
+        self.chips.clear();
+        let mut top = TOP + 150;
+        if !self.tags.is_empty() {
+            let (mut x, mut y) = (IN_X, CHIPS_Y);
+            for tag in std::iter::once(None).chain(self.tags.iter().map(|(t, _)| Some(t.clone()))) {
+                let (sym, label) = self.chip_label(&tag);
+                let w = tag_width(fonts, sym, &label, 24.0 * us) + 40;
+                if x + w > IN_X + IN_W {
+                    if y > CHIPS_Y {
+                        break;
+                    }
+                    x = IN_X;
+                    y += CHIP_H + 12;
+                }
+                self.chips.push((Rect::new(x, y, w, CHIP_H), tag));
+                x += w + 14;
+            }
+            top = y + CHIP_H + 34;
+        }
+        let shown: Vec<usize> = (0..self.notes.len())
+            .filter(|i| self.filter.as_ref().map_or(true, |f| self.notes[*i].tags().contains(f)))
+            .collect();
+        let mut screens: Vec<Vec<(usize, Rect)>> = vec![Vec::new()];
+        let mut y = top;
+        let mut prev: Option<usize> = None;
+        for i in shown {
+            let first = screens.last().unwrap().is_empty();
+            let mut h = draw_note(None, fonts, &self.notes[i], &self.symbols, show_chapter(&self.notes, prev, i, first), 0, us, false);
+            if !first && y + h > NOTES_BOTTOM {
+                screens.push(Vec::new());
+                y = top;
+                h = draw_note(None, fonts, &self.notes[i], &self.symbols, show_chapter(&self.notes, prev, i, true), 0, us, false);
+            }
+            screens.last_mut().unwrap().push((i, Rect::new(IN_X - 30, y, IN_W + 30, h - 20)));
+            y += h;
+            prev = Some(i);
+        }
+        if screens.last().map_or(false, |s| s.is_empty()) && screens.len() > 1 {
+            screens.pop();
+        }
+        self.screens = screens;
+    }
+}
+
 const NOTES_BOTTOM: i32 = FOOT - 20;
 
 /// A chapter heading goes over the first highlight in each chapter, and at the top of each screen.
-fn show_chapter(notes: &[Note], i: usize, first_on_screen: bool) -> bool {
-    notes[i].chapter.is_some() && (first_on_screen || notes[i - 1].chapter != notes[i].chapter)
+fn show_chapter(notes: &[Note], prev: Option<usize>, i: usize, first_on_screen: bool) -> bool {
+    notes[i].chapter.is_some() && (first_on_screen || prev.map_or(true, |p| notes[p].chapter != notes[i].chapter))
+}
+
+fn tag_width(fonts: &Fonts, sym: Option<&str>, label: &str, px: f32) -> i32 {
+    let s = sym.map_or(0, |s| Framebuffer::measure_text(&fonts.symbols, s, px * 1.1, 0.0) + 10);
+    s + Framebuffer::measure_text(&fonts.serif_bold, label, px, 0.0)
+}
+
+/// A tag as its symbol, if it has one, and its name; returns the width drawn.
+fn draw_tag(fb: &mut Framebuffer, fonts: &Fonts, sym: Option<&str>, label: &str, x: i32, base: i32, px: f32, color: u8) -> i32 {
+    let mut at = x;
+    if let Some(s) = sym {
+        fb.draw_text(&fonts.symbols, s, at, base + 2, px * 1.1, color, 0.0, None);
+        at += Framebuffer::measure_text(&fonts.symbols, s, px * 1.1, 0.0) + 10;
+    }
+    fb.draw_text(&fonts.serif_bold, label, at, base, px, color, 0.0, None);
+    at + Framebuffer::measure_text(&fonts.serif_bold, label, px, 0.0) - x
 }
 
 /// Draws one highlight from `y` (or only measures it, without a framebuffer); returns its height.
-fn draw_note(mut fb: Option<&mut Framebuffer>, fonts: &Fonts, n: &Note, chapter: bool, y: i32, us: f32) -> i32 {
+fn draw_note(mut fb: Option<&mut Framebuffer>, fonts: &Fonts, n: &Note, symbols: &HashMap<String, String>, chapter: bool, y: i32, us: f32, focus: bool) -> i32 {
     let mut at = y;
     if let (true, Some(c)) = (chapter, &n.chapter) {
         if let Some(fb) = fb.as_deref_mut() {
@@ -1069,6 +1189,7 @@ fn draw_note(mut fb: Option<&mut Framebuffer>, fonts: &Fonts, n: &Note, chapter:
         }
         at += 66;
     }
+    let text_top = at;
     let px = 31.0 * us;
     let step = (px * 1.38) as i32;
     for l in wrap_text(&fonts.serif, &n.text, px, IN_W, 20) {
@@ -1077,12 +1198,12 @@ fn draw_note(mut fb: Option<&mut Framebuffer>, fonts: &Fonts, n: &Note, chapter:
             fb.draw_text(&fonts.serif, &l, IN_X, at, px, INK, 0.0, Some(IN_W));
         }
     }
-    if let Some(note) = &n.note {
+    if let Some(note) = n.note_text() {
         let npx = 27.0 * us;
         let nstep = (npx * 1.38) as i32;
         let top = at + 18;
         at += 12;
-        for l in wrap_text(&fonts.serif_italic, note, npx, IN_W - 30, 8) {
+        for l in wrap_text(&fonts.serif_italic, &note, npx, IN_W - 30, 8) {
             at += nstep;
             if let Some(fb) = fb.as_deref_mut() {
                 fb.draw_text(&fonts.serif_italic, &l, IN_X + 30, at, npx, SUBTLE, 0.0, Some(IN_W - 30));
@@ -1092,12 +1213,32 @@ fn draw_note(mut fb: Option<&mut Framebuffer>, fonts: &Fonts, n: &Note, chapter:
             fb.fill_rect(Rect::new(IN_X + 4, top, 3, at - top + 10), INK);
         }
     }
+    let tags = n.tags();
+    if !tags.is_empty() {
+        let tpx = 23.0 * us;
+        at += (tpx * 1.9) as i32;
+        if let Some(fb) = fb.as_deref_mut() {
+            let mut x = IN_X;
+            for t in &tags {
+                let label = format!("#{t}");
+                let sym = symbols.get(t).map(String::as_str);
+                if x > IN_X && x + tag_width(fonts, sym, &label, tpx) > IN_X + IN_W {
+                    break;
+                }
+                x += draw_tag(fb, fonts, sym, &label, x, at, tpx, INK) + 28;
+            }
+        }
+    }
     let meta: Vec<String> = n.page.map(|p| format!("Page {p}")).into_iter().chain(n.day.as_deref().map(full_date)).collect();
     if !meta.is_empty() {
         at += (34.0 * us) as i32;
-        if let Some(fb) = fb {
+        if let Some(fb) = fb.as_deref_mut() {
             fb.draw_text(&fonts.serif_italic, &meta.join("  ·  "), IN_X, at, 22.0 * us, MUTED, 0.0, Some(IN_W));
         }
+    }
+    // The highlight that was tapped to get here, marked down the margin
+    if let (true, Some(fb)) = (focus, fb) {
+        fb.fill_rect(Rect::new(IN_X - 24, text_top + 10, 6, at - text_top), INK);
     }
     at + 46 - y
 }
@@ -1110,26 +1251,37 @@ fn full_date(ymd: &str) -> String {
 }
 
 fn draw_highlights(fb: &mut Framebuffer, fonts: &Fonts, pg: &Pages, us: f32) {
-    let Some((book, notes)) = &pg.notes else { return };
+    let Some(v) = &pg.notes else { return };
     let tpx = 42.0 * us;
     let link_x = draw_link_right(fb, fonts, OPEN_BOOK, "Open book", TOP + 88, 27.0 * us);
-    fb.draw_text(&fonts.serif_bold, &book.title, IN_X, TOP + 36, tpx, INK, 0.0, Some(IN_W));
-    let with_notes = notes.iter().filter(|n| n.note.is_some()).count();
-    let mut sub = vec![book.author.clone(), plural(notes.len(), "highlight", "highlights")];
+    fb.draw_text(&fonts.serif_bold, &v.book.title, IN_X, TOP + 36, tpx, INK, 0.0, Some(IN_W));
+    let with_notes = v.notes.iter().filter(|n| n.note_text().is_some()).count();
+    let mut sub = vec![v.book.author.clone(), plural(v.notes.len(), "highlight", "highlights")];
     if with_notes > 0 {
         sub.push(plural(with_notes, "note", "notes"));
     }
     fb.draw_text(&fonts.serif_italic, &sub.join("  ·  "), IN_X, TOP + 88, 27.0 * us, SUBTLE, 0.0, Some(link_x - IN_X - 24));
     fb.hline(IN_X, TOP + 118, IN_W, 1, HAIRLINE);
-    if notes.is_empty() {
+    if v.notes.is_empty() {
         empty_note(fb, fonts, "Nothing highlighted in this book yet.", TOP + 400, us);
         return;
     }
-    let start = pg.note_screens.get(pg.sub).copied().unwrap_or(0);
-    let end = pg.note_screens.get(pg.sub + 1).copied().unwrap_or(notes.len());
-    let mut y = NOTES_TOP;
-    for i in start..end {
-        y += draw_note(Some(&mut *fb), fonts, &notes[i], show_chapter(notes, i, i == start), y, us);
+    for (r, tag) in &v.chips {
+        let (sym, label) = v.chip_label(tag);
+        let on = *tag == v.filter;
+        if on {
+            fb.fill_rounded_rect(*r, r.h / 2, INK);
+        } else {
+            fb.stroke_rounded_rect(*r, r.h / 2, 2, INK);
+        }
+        let base = r.y + r.h / 2 + (24.0 * us * 0.36) as i32;
+        draw_tag(fb, fonts, sym, &label, r.x + 20, base, 24.0 * us, if on { PAPER } else { INK });
+    }
+    let Some(screen) = v.screens.get(pg.sub) else { return };
+    let mut prev: Option<usize> = None;
+    for (k, (i, r)) in screen.iter().enumerate() {
+        let chapter = show_chapter(&v.notes, prev, *i, k == 0);
+        draw_note(Some(&mut *fb), fonts, &v.notes[*i], &v.symbols, chapter, r.y, us, v.focus == Some(*i));
+        prev = Some(*i);
     }
 }
-

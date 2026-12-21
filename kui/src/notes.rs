@@ -11,6 +11,59 @@ pub struct Note {
     pub page: Option<u32>,
     /// "YYYY-MM-DD"
     pub day: Option<String>,
+    /// Where KOReader puts it: an xpointer, or a page number in fixed-layout books
+    pub pos: Option<String>,
+}
+
+impl Note {
+    /// The note's `#tags`, lower-cased, in the order written.
+    pub fn tags(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for w in self.note.as_deref().unwrap_or("").split_whitespace() {
+            let t = w.trim_end_matches(|c: char| !c.is_alphanumeric());
+            if let Some(tag) = t.strip_prefix('#').filter(|t| !t.is_empty() && !t.starts_with('#')) {
+                let tag = tag.to_lowercase();
+                if !out.contains(&tag) {
+                    out.push(tag);
+                }
+            }
+        }
+        out
+    }
+
+    /// The note without its tags, if anything else was written.
+    pub fn note_text(&self) -> Option<String> {
+        let words: Vec<&str> = self.note.as_deref()?.split_whitespace().filter(|w| !(w.starts_with('#') && w.len() > 1)).collect();
+        (!words.is_empty()).then(|| words.join(" "))
+    }
+}
+
+/// Each tag's symbol, from the tag list KOReader's highlights patch keeps: "tag symbol" lines.
+pub fn tag_symbols() -> std::collections::HashMap<String, String> {
+    parse_tag_symbols(&std::fs::read_to_string("/mnt/us/apps/kui/tags.txt").unwrap_or_default())
+}
+
+fn parse_tag_symbols(text: &str) -> std::collections::HashMap<String, String> {
+    text.lines()
+        .filter_map(|l| {
+            let (tag, sym) = l.trim().split_once(char::is_whitespace)?;
+            let sym = sym.trim();
+            (!sym.is_empty()).then(|| (tag.to_lowercase(), sym.to_string()))
+        })
+        .collect()
+}
+
+/// Every tag in the book with how many highlights carry it, most used first.
+pub fn tag_counts(notes: &[Note]) -> Vec<(String, usize)> {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for t in notes.iter().flat_map(Note::tags) {
+        match counts.iter_mut().find(|(k, _)| *k == t) {
+            Some(c) => c.1 += 1,
+            None => counts.push((t, 1)),
+        }
+    }
+    counts.sort_by(|a, b| b.1.cmp(&a.1));
+    counts
 }
 
 /// Every highlight in the book, in reading order.
@@ -37,6 +90,7 @@ fn parse_notes(src: &str) -> Vec<Note> {
         for t in items.table().into_iter().flatten().filter_map(|(_, v)| v.table()) {
             if let Some(mut n) = to_note(t) {
                 n.page = n.page.or(page);
+                n.pos = n.pos.or(n.page.map(|p| p.to_string()));
                 out.push((page.unwrap_or(0), n));
             }
         }
@@ -61,6 +115,11 @@ fn to_note(t: &[(Value, Value)]) -> Option<Note> {
         chapter: text_of(t, "chapter"),
         page: field(t, "pageno").and_then(Value::num).map(|n| n as u32),
         day: field(t, "datetime").and_then(Value::as_str).and_then(|d| d.get(..10)).map(str::to_string),
+        pos: match field(t, "page") {
+            Some(Value::Str(s)) => Some(s.clone()),
+            Some(Value::Num(n)) => Some((*n as i64).to_string()),
+            _ => None,
+        },
     })
 }
 
@@ -240,6 +299,7 @@ line two \226\128\148 \"quoted\"",
         assert_eq!(notes[0].text, "Line one line two \u{2014} \"quoted\"");
         assert_eq!((notes[0].chapter.as_deref(), notes[0].page, notes[0].day.as_deref()), (Some("One"), Some(12), Some("2026-12-03")));
         assert_eq!(notes[0].note, None);
+        assert_eq!(notes[0].pos.as_deref(), Some("/body/DocFragment[3]/body/p[2]/text().0"));
         assert_eq!((notes[1].text.as_str(), notes[1].note.as_deref(), notes[1].page), ("Second passage", Some("Remember this"), Some(31)));
     }
 
@@ -248,6 +308,18 @@ line two \226\128\148 \"quoted\"",
         let src = "return {\n    [\"highlight\"] = {\n        [40] = {\n            [1] = {\n                [\"datetime\"] = \"2024-01-02 10:00:00\",\n                [\"text\"] = \"Later\",\n            },\n        },\n        [7] = {\n            [1] = {\n                [\"chapter\"] = \"Start\",\n                [\"text\"] = \"Earlier\",\n            },\n        },\n    },\n}\n";
         let notes = parse_notes(src);
         assert_eq!(notes.iter().map(|n| (n.text.as_str(), n.page)).collect::<Vec<_>>(), [("Earlier", Some(7)), ("Later", Some(40))]);
+    }
+
+    #[test]
+    fn tags_come_from_hashtags_in_the_note() {
+        let n = Note { note: Some("#RedFlag watching her sleep. #clumsy, #redflag #".into()), ..Default::default() };
+        assert_eq!(n.tags(), ["redflag", "clumsy"]);
+        assert_eq!(n.note_text().as_deref(), Some("watching her sleep. #"));
+        let only = Note { note: Some("#clumsy".into()), ..Default::default() };
+        assert_eq!(only.note_text(), None);
+        assert_eq!(tag_counts(&[n, only.clone(), only]), [("clumsy".to_string(), 3), ("redflag".to_string(), 1)]);
+        let syms = parse_tag_symbols("redflag ⚑\nclumsy\nswoon ♥\n");
+        assert_eq!((syms.get("redflag").map(String::as_str), syms.get("clumsy"), syms.len()), (Some("⚑"), None, 2));
     }
 
     #[test]

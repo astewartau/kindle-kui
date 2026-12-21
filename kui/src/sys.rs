@@ -471,7 +471,7 @@ fn read_sidecar(book_path: &Path) -> Sidecar {
 /// Parse KOReader history.lua into a map of file path -> recency rank (0 = most recent).
 fn read_history_ranks() -> HashMap<PathBuf, usize> {
     let mut map = HashMap::new();
-    let text = match fs::read_to_string("/mnt/us/koreader/history.lua") {
+    let text = match fs::read_to_string(HISTORY) {
         Ok(t) => t,
         Err(_) => return map,
     };
@@ -611,6 +611,78 @@ pub fn set_finished(book: &Book, finished: bool) -> std::io::Result<()> {
     let tmp = meta.with_extension("lua.kui-tmp");
     fs::write(&tmp, new_text)?;
     fs::rename(&tmp, &meta)
+}
+
+/// Put a book back to not started: KOReader forgets where it was, its status and its place in
+/// the history. Highlights, notes and reading times stay.
+pub fn set_not_started(book: &Book) -> std::io::Result<()> {
+    if let Some(meta) = sdr_meta_path(&book.path).filter(|m| m.exists()) {
+        let tmp = meta.with_extension("lua.kui-tmp");
+        fs::write(&tmp, without_progress(&fs::read_to_string(&meta)?))?;
+        fs::rename(&tmp, &meta)?;
+    }
+    let hist = Path::new(HISTORY);
+    if let Ok(text) = fs::read_to_string(hist) {
+        let tmp = hist.with_extension("lua.kui-tmp");
+        fs::write(&tmp, without_history(&text, &book.path.display().to_string()))?;
+        fs::rename(&tmp, hist)?;
+    }
+    Ok(())
+}
+
+const HISTORY: &str = "/mnt/us/koreader/history.lua";
+
+/// A sidecar without the reading position, progress and summary status.
+fn without_progress(text: &str) -> String {
+    let mut out = String::new();
+    let mut in_summary = false;
+    for line in text.lines() {
+        if line.starts_with("    [\"summary\"] = {") {
+            in_summary = true;
+        } else if in_summary && line.starts_with("    }") {
+            in_summary = false;
+        }
+        let gone = ["last_xpointer", "last_page", "percent_finished"].iter().any(|k| line.starts_with(&format!("    [\"{k}\"] = ")))
+            || (in_summary && line.trim_start().starts_with("[\"status\"] = "));
+        if !gone {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// KOReader's history.lua without the book's entry, the rest renumbered.
+fn without_history(text: &str, file: &str) -> String {
+    let mut out = String::new();
+    let mut entry: Vec<&str> = Vec::new();
+    let mut n = 0;
+    let quoted = format!("[\"file\"] = \"{file}\",");
+    for line in text.lines() {
+        if !entry.is_empty() || (line.starts_with("    [") && line.ends_with("= {")) {
+            entry.push(line);
+            if line == "    }," {
+                if !entry.iter().any(|l| l.trim() == quoted) {
+                    n += 1;
+                    out.push_str(&format!("    [{n}] = {{\n"));
+                    for l in &entry[1..] {
+                        out.push_str(l);
+                        out.push('\n');
+                    }
+                }
+                entry.clear();
+            }
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Ask KOReader to open the book at a highlight (read by the 2-kui-highlights.lua patch).
+pub fn write_goto(book: &Path, pos: &str) {
+    let _ = fs::write("/var/tmp/kui_goto", format!("{}\n{pos}\n", book.display()));
 }
 
 /// A sidecar's text with its summary status and date set, keeping every other line.
@@ -923,6 +995,20 @@ mod tests {
         assert_eq!((c.title.as_str(), c.secs), ("Chapter 4", 754));
         assert!(super::parse_chapter_left("/b/A.epub\n\n754\n").is_none());
         assert!(super::parse_chapter_left("/b/A.epub\nX\n0\n").is_none());
+    }
+
+    #[test]
+    fn not_started_forgets_position_status_and_history() {
+        let meta = "-- b\nreturn {\n    [\"annotations\"] = {\n        [1] = {\n            [\"text\"] = \"keep\",\n        },\n    },\n    [\"last_xpointer\"] = \"/body/p[3]\",\n    [\"percent_finished\"] = 0.4,\n    [\"summary\"] = {\n        [\"modified\"] = \"2026-12-19\",\n        [\"status\"] = \"reading\",\n    },\n}\n";
+        assert_eq!(
+            super::without_progress(meta),
+            "-- b\nreturn {\n    [\"annotations\"] = {\n        [1] = {\n            [\"text\"] = \"keep\",\n        },\n    },\n    [\"summary\"] = {\n        [\"modified\"] = \"2026-12-19\",\n    },\n}\n"
+        );
+        let hist = "-- ./history.lua\nreturn {\n    [1] = {\n        [\"time\"] = 3,\n        [\"file\"] = \"/b/A.epub\",\n    },\n    [2] = {\n        [\"time\"] = 2,\n        [\"file\"] = \"/b/B.epub\",\n    },\n    [3] = {\n        [\"time\"] = 1,\n        [\"file\"] = \"/b/C.epub\",\n    },\n}\n";
+        assert_eq!(
+            super::without_history(hist, "/b/A.epub"),
+            "-- ./history.lua\nreturn {\n    [1] = {\n        [\"time\"] = 2,\n        [\"file\"] = \"/b/B.epub\",\n    },\n    [2] = {\n        [\"time\"] = 1,\n        [\"file\"] = \"/b/C.epub\",\n    },\n}\n"
+        );
     }
 
     #[test]

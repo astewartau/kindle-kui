@@ -298,7 +298,7 @@ if want_phase reader; then
         if [ "$DRY_RUN" -eq 1 ]; then
             echo "  [dry-run] Would upload koreader/patches/2-kui-*.lua and koreader/icons/kui.*.svg"
         else
-            for patch in 2-kui-reading-mode.lua 2-kui-goal.lua; do
+            for patch in 2-kui-reading-mode.lua 2-kui-goal.lua 2-kui-highlights.lua; do
                 rsh "mkdir -p /mnt/us/koreader/patches && cat > /mnt/us/koreader/patches/$patch && sync" \
                     < "$ROOT_DIR/koreader/patches/$patch"
             done

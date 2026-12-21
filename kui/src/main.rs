@@ -5,6 +5,7 @@ mod fb;
 mod game;
 mod gencover;
 mod input;
+mod menu;
 mod notes;
 mod pages;
 mod stats;
@@ -80,6 +81,7 @@ enum Overlay {
     Stats,
     Details,
     Page,
+    Menu,
 }
 
 /// A book opened with a long press, with what the details sheet shows about it.
@@ -109,6 +111,7 @@ struct ReadingView<'a> {
     goal: u32,
     daily: u32,
     details: Option<&'a Details>,
+    menu: Option<&'a menu::BookMenu>,
     bt: &'a BtUi,
     game: &'a Game,
     pages: &'a Pages,
@@ -1958,6 +1961,11 @@ fn render_all(
         Overlay::Settings => draw_settings_sheet(fb, fonts, layout, sleep_wallpapers),
         Overlay::Stats => draw_stats_sheet(fb, fonts, layout, rv, books, recent),
         Overlay::Details => draw_details_sheet(fb, fonts, layout, rv),
+        Overlay::Menu => {
+            if let Some(m) = rv.menu {
+                menu::draw(fb, fonts, m, layout.text_size.ui_scale().min(1.12));
+            }
+        }
         Overlay::Page => {
             let all: Vec<&Book> = books.iter().chain(recent).collect();
             pages::draw(fb, fonts, layout, rv, &all);
@@ -2238,17 +2246,22 @@ fn sample_notes() -> Vec<notes::Note> {
         chapter: Some(chapter.into()),
         page: Some(page),
         day: Some(day.into()),
+        pos: Some(page.to_string()),
     };
     vec![
         n("1. Warriors in the Mist", 9, "2026-11-28", "The island was all mountain, and the village sat on its shoulder like a bird that had stopped to rest and never left.", None),
-        n("1. Warriors in the Mist", 14, "2026-11-28", "He learned the names of things the way other boys learned to throw stones: quickly, and without asking whether he should.", Some("This is the whole book in one line.")),
+        n("1. Warriors in the Mist", 14, "2026-11-28", "He learned the names of things the way other boys learned to throw stones: quickly, and without asking whether he should.", Some("This is the whole book in one line. #theme")),
         n("2. The Shadow", 31, "2026-11-30", "To hear, one must be silent. The old mage said it twice, and the second time the boy finally stopped talking long enough to notice the rain.", None),
-        n("2. The Shadow", 38, "2026-12-01", "A gift used too early is not a gift but a debt, and the world keeps careful accounts.", Some("Compare with the scene on the cliff later. Same idea, but he has to pay it back himself this time.")),
+        n("2. The Shadow", 38, "2026-12-01", "A gift used too early is not a gift but a debt, and the world keeps careful accounts.", Some("Compare with the scene on the cliff later. #redflag #theme")),
         n("3. The School for Wizards", 52, "2026-12-03", "There were more books than he had seen in his whole life, and every one of them seemed to be waiting for him in particular.", None),
         n("3. The School for Wizards", 61, "2026-12-03", "Pride is a fine coat in fair weather. In a storm it is only something else to carry.", None),
-        n("4. The Loosing of the Shadow", 77, "2026-12-06", "The dark did not rush in. It simply arrived, the way evening arrives, as if it had always been on its way.", Some("Chills.")),
-        n("5. The Dragon of Pendor", 103, "2026-12-09", "He spoke to the dragon as one speaks to a neighbour across a fence, and the dragon, being old and bored, listened.", None),
+        n("4. The Loosing of the Shadow", 77, "2026-12-06", "The dark did not rush in. It simply arrived, the way evening arrives, as if it had always been on its way.", Some("#redflag")),
+        n("5. The Dragon of Pendor", 103, "2026-12-09", "He spoke to the dragon as one speaks to a neighbour across a fence, and the dragon, being old and bored, listened.", Some("#funny")),
     ]
+}
+
+fn sample_symbols() -> std::collections::HashMap<String, String> {
+    [("redflag", "⚑"), ("theme", "✎"), ("funny", "☺")].map(|(t, s)| (t.to_string(), s.to_string())).into()
 }
 
 /// The simulator's rewards: its finished books, plus some finished long ago.
@@ -2304,7 +2317,7 @@ fn run_preview(out_dir: &str) {
     let mut pages = Pages::new();
     let chapter = recent.as_ref().map(|b| sys::ChapterLeft { path: b.path.clone(), title: "Part 4".into(), secs: 780 });
     let rv = ReadingView {
-        stats: &reading, goal: 12, daily: 30, details: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: chapter.as_ref(),
+        stats: &reading, goal: 12, daily: 30, details: None, menu: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: chapter.as_ref(),
     };
 
     let l_list = compute_layout(books.len(), 0, ViewMode::List, true, TextSize::Large);
@@ -2357,6 +2370,10 @@ fn run_preview(out_dir: &str) {
     let rv_d = ReadingView { details: Some(&details), ..rv };
     render_all(&mut fb, &fonts, &l_list, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Details, None, Some(quote), qpos, false, &rv_d);
     fb.save_png(&dir.join("12-book-details.png")).expect("save details");
+    let held = menu::BookMenu::new(&books[2], l_list.book_hits[2].0);
+    let rv_m = ReadingView { menu: Some(&held), ..rv_d };
+    render_all(&mut fb, &fonts, &l_list, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Menu, None, Some(quote), qpos, false, &rv_m);
+    fb.save_png(&dir.join("27-book-menu.png")).expect("save menu");
 
     let all: Vec<&Book> = books.iter().chain(recent.as_ref()).collect();
     pages.draw_card(&all, &reading, &game.paths);
@@ -2365,16 +2382,21 @@ fn run_preview(out_dir: &str) {
     for (page, name) in pages::TILES.into_iter().chain([Page::Finish]).zip(names) {
         pages.open(page);
         let rv_p = ReadingView {
-            stats: &reading, goal: 12, daily: 30, details: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: None,
+            stats: &reading, goal: 12, daily: 30, details: None, menu: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: None,
         };
         render_all(&mut fb, &fonts, &l_xl, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Page, None, Some(quote), qpos, false, &rv_p);
         fb.save_png(&dir.join(format!("{name}.png"))).expect("save page");
     }
-    pages.open_notes(&fonts, &details.book, details.notes.clone(), TextSize::Large.ui_scale(), None);
-    for (sub, name) in ["24-highlights", "25-highlights-more"].into_iter().enumerate() {
+    pages.open_notes(&fonts, &details.book, details.notes.clone(), TextSize::Large.ui_scale(), Some("A gift used too early"));
+    pages.notes.as_mut().unwrap().symbols = sample_symbols();
+    pages.filter_notes(&fonts, None);
+    for (sub, name, filter) in [(0, "24-highlights", None), (1, "25-highlights-more", None), (0, "26-highlights-redflag", Some("redflag"))] {
+        if let Some(f) = filter {
+            pages.filter_notes(&fonts, Some(f.to_string()));
+        }
         pages.sub = sub;
         let rv_h = ReadingView {
-            stats: &reading, goal: 12, daily: 30, details: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: None,
+            stats: &reading, goal: 12, daily: 30, details: None, menu: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: None,
         };
         render_all(&mut fb, &fonts, &l_list, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Page, None, Some(quote), qpos, false, &rv_h);
         fb.save_png(&dir.join(format!("{name}.png"))).expect("save highlights");
@@ -2385,12 +2407,12 @@ fn run_preview(out_dir: &str) {
     for (ts, name) in [(TextSize::Large, "13-bluetooth-sheet.png"), (TextSize::ExtraLarge, "14-bluetooth-extra-large.png")] {
         let l = compute_layout(books.len(), 0, ViewMode::List, true, ts);
         let rv_b = ReadingView {
-            stats: &reading, goal: 12, daily: 30, details: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: None,
+            stats: &reading, goal: 12, daily: 30, details: None, menu: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: None,
         };
         render_all(&mut fb, &fonts, &l, &st_bt, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Bluetooth, None, Some(quote), qpos, false, &rv_b);
         fb.save_png(&dir.join(name)).expect("save bluetooth");
     }
-    println!("Wrote 25 preview PNGs to {out_dir}");
+    println!("Wrote 27 preview PNGs to {out_dir}");
 }
 
 /// The reading pages drawn from this machine's own library and reading log, changing neither.
@@ -2429,6 +2451,7 @@ fn run_preview_live(out_dir: &str) {
             goal: prefs.yearly_goal,
             daily: prefs.daily_goal,
             details: None,
+            menu: None,
             bt: &bt,
             game: &game,
             pages: &pages,
@@ -2464,6 +2487,7 @@ fn run_sim_pipe(frame_path: &str) {
     let mut goal: u32 = 12;
     let mut bt = BtUi::new(true);
     let mut details: Option<Details> = None;
+    let mut menu: Option<menu::BookMenu> = None;
     let mut daily: u32 = 30;
     let (mut game, quotes_all) = sample_game(&reading, &books, recent.as_ref(), &quotes);
     let mut pages = Pages::new();
@@ -2471,7 +2495,7 @@ fn run_sim_pipe(frame_path: &str) {
     macro_rules! sim_view {
         () => {
             ReadingView {
-                stats: &reading, goal, daily, details: details.as_ref(), bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: chapter.as_ref(),
+                stats: &reading, goal, daily, details: details.as_ref(), menu: menu.as_ref(), bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: chapter.as_ref(),
             }
         };
     }
@@ -2524,15 +2548,15 @@ fn run_sim_pipe(frame_path: &str) {
                 let x: i32 = parts[1].parse().unwrap_or(0);
                 let y: i32 = parts[2].parse().unwrap_or(0);
                 let hit = if layout.hero_card.contains(x, y) {
-                    recent.clone()
+                    recent.clone().map(|b| (b, layout.hero_card))
                 } else {
-                    layout.book_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, i)| books[i].clone())
+                    layout.book_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(r, i)| (books[i].clone(), r))
                 };
-                if let Some(book) = hit {
-                    let mut d = Details::load(&book);
-                    d.notes = sample_notes();
-                    details = Some(d);
-                    overlay = Overlay::Details;
+                if let Some((book, r)) = hit {
+                    let mut m = menu::BookMenu::new(&book, r);
+                    m.notes = sample_notes().len();
+                    menu = Some(m);
+                    overlay = Overlay::Menu;
                 }
             }
             "TAP" if parts.len() >= 3 => {
@@ -2545,7 +2569,7 @@ fn run_sim_pipe(frame_path: &str) {
                     if b_restart.contains(x, y) || b_stock.contains(x, y) || b_reboot.contains(x, y) {
                         recovery = false;
                     }
-                } else if layout.bt_btn.contains(x, y) && !matches!(overlay, Overlay::Stats | Overlay::Details | Overlay::Page) {
+                } else if layout.bt_btn.contains(x, y) && !matches!(overlay, Overlay::Stats | Overlay::Details | Overlay::Page | Overlay::Menu) {
                     overlay = if overlay == Overlay::Bluetooth { Overlay::None } else { Overlay::Bluetooth };
                 } else if overlay == Overlay::Bluetooth {
                     if layout.light_btn.contains(x, y) {
@@ -2585,6 +2609,11 @@ fn run_sim_pipe(frame_path: &str) {
                         }
                         PageTap::Back => overlay = Overlay::Stats,
                         PageTap::Close | PageTap::Open(_) => overlay = Overlay::None,
+                        PageTap::OpenAt(path, pos) => {
+                            println!("OPEN {} AT {pos}", path.display());
+                            overlay = Overlay::None;
+                        }
+                        PageTap::Filter(tag) => pages.filter_notes(&fonts, tag),
                         PageTap::DrawAgain => {
                             let all: Vec<&Book> = books.iter().chain(recent.as_ref()).collect();
                             pages.draw_card(&all, &reading, &game.paths);
@@ -2595,6 +2624,35 @@ fn run_sim_pipe(frame_path: &str) {
                             }
                         }
                         PageTap::Ignored | PageTap::Changed => {}
+                    }
+                } else if overlay == Overlay::Menu {
+                    let hit = menu.as_ref().map(|m| (m.tap(x, y), m.book.clone()));
+                    match hit {
+                        Some((Some(Some(item)), book)) => match item {
+                            menu::Item::Highlights => {
+                                pages.open_notes(&fonts, &book, sample_notes(), text_size.ui_scale().min(1.12), None);
+                                pages.notes.as_mut().unwrap().symbols = sample_symbols();
+                                pages.filter_notes(&fonts, None);
+                                details = None;
+                                overlay = Overlay::Page;
+                            }
+                            menu::Item::About => {
+                                let mut d = Details::load(&book);
+                                d.notes = sample_notes();
+                                details = Some(d);
+                                overlay = Overlay::Details;
+                            }
+                            menu::Item::Remove if !menu.as_ref().unwrap().confirm_remove => menu.as_mut().unwrap().confirm_remove = true,
+                            other => {
+                                println!("MENU {other:?} {}", book.title);
+                                overlay = Overlay::None;
+                            }
+                        },
+                        Some((Some(None), _)) => {}
+                        _ => overlay = Overlay::None,
+                    }
+                    if overlay != Overlay::Menu {
+                        menu = None;
                     }
                 } else if overlay == Overlay::Details {
                     let dl = details_layout();
@@ -2868,6 +2926,7 @@ fn main() {
     let mut last_tap = Instant::now() - Duration::from_secs(1);
     let mut reading = stats::load();
     let mut details: Option<Details> = None;
+    let mut menu: Option<menu::BookMenu> = None;
     let mut bt = BtUi::new(false);
     bt.snap.on = status.bt_on;
 
@@ -2883,6 +2942,7 @@ fn main() {
                 goal: prefs.yearly_goal,
                 daily: prefs.daily_goal,
                 details: details.as_ref(),
+                menu: menu.as_ref(),
                 bt: &bt,
                 game: &game,
                 pages: &pages,
@@ -3227,6 +3287,14 @@ fn main() {
                         }
                         PageTap::Back => overlay = Overlay::Stats,
                         PageTap::Close => overlay = Overlay::None,
+                        PageTap::Filter(tag) => pages.filter_notes(&fonts, tag),
+                        PageTap::OpenAt(path, pos) => {
+                            sys::write_goto(&path, &pos);
+                            touch.release_grab();
+                            sys::launch_koreader(Some(&path));
+                            after_koreader!();
+                            continue;
+                        }
                         PageTap::Open(path) => {
                             touch.release_grab();
                             sys::launch_koreader(Some(&path));
@@ -3246,6 +3314,77 @@ fn main() {
                                 f.quote = (f.quote + 1) % n;
                                 game::save_ledger(&ledger);
                                 game.ledger = ledger.clone();
+                            }
+                        }
+                    }
+                    repaint!(RefreshMode::PartialGl16);
+                    continue;
+                }
+
+                // --- Overlay: a held book's menu ---
+                if overlay == Overlay::Menu {
+                    let Some(m) = menu.as_mut() else {
+                        overlay = Overlay::None;
+                        repaint!(RefreshMode::PartialGl16);
+                        continue;
+                    };
+                    let item = match m.tap(x, y) {
+                        None => {
+                            menu = None;
+                            overlay = Overlay::None;
+                            repaint!(RefreshMode::PartialGl16);
+                            continue;
+                        }
+                        Some(None) => continue,
+                        Some(Some(item)) => item,
+                    };
+                    if let Some((_, r)) = m.rects().1.into_iter().find(|(it, _)| *it == item) {
+                        flash_tap_feedback(&mut fb, r);
+                    }
+                    let book = m.book.clone();
+                    if item == menu::Item::Remove && !m.confirm_remove {
+                        m.confirm_remove = true;
+                        repaint!(RefreshMode::FastDu);
+                        continue;
+                    }
+                    menu = None;
+                    overlay = Overlay::None;
+                    match item {
+                        menu::Item::Open => {
+                            touch.release_grab();
+                            sys::launch_koreader(Some(&book.path));
+                            after_koreader!();
+                            continue;
+                        }
+                        menu::Item::Highlights => {
+                            details = None;
+                            pages.open_notes(&fonts, &book, notes::book_notes(&book.path), prefs.text_size.ui_scale().min(1.12), None);
+                            overlay = Overlay::Page;
+                        }
+                        menu::Item::About => {
+                            details = Some(Details::load(&book));
+                            overlay = Overlay::Details;
+                        }
+                        menu::Item::Finish | menu::Item::NotStarted | menu::Item::Remove => {
+                            let done = match item {
+                                menu::Item::Finish => sys::set_finished(&book, !book.finished),
+                                menu::Item::NotStarted => sys::set_not_started(&book),
+                                _ => sys::remove_book(&book),
+                            };
+                            if let Err(e) = done {
+                                eprintln!("[kui] {item:?} failed: {e}");
+                            }
+                            let (b, r) = reload_books(sort);
+                            books = b;
+                            recent = r;
+                            highlights = sys::all_highlights(books.iter().chain(recent.iter()));
+                            quote_idx = sys::daily_highlight_index(highlights.len());
+                            let hq = !highlights.is_empty();
+                            page = page.min(page_count(books.len(), view, hq, prefs.text_size).saturating_sub(1));
+                            layout = compute_layout(books.len(), page, view, hq, prefs.text_size);
+                            let added = refresh_game!();
+                            if item == menu::Item::Finish {
+                                celebrate!(added);
                             }
                         }
                     }
@@ -3797,8 +3936,8 @@ fn main() {
                 };
                 if let Some((book, r)) = hit {
                     flash_tap_feedback(&mut fb, r);
-                    details = Some(Details::load(&book));
-                    overlay = Overlay::Details;
+                    menu = Some(menu::BookMenu::new(&book, r));
+                    overlay = Overlay::Menu;
                     repaint!(RefreshMode::PartialGl16);
                 }
             }

@@ -637,6 +637,8 @@ pub struct Fonts {
     pub serif_bold: Font,
     pub serif_italic: Font,
     pub mono: Font,
+    /// Tag symbols: KOReader's FreeSerif, which has them all
+    pub symbols: Font,
 }
 
 fn load_font(paths: &[&str]) -> io::Result<Font> {
@@ -686,6 +688,14 @@ impl Fonts {
                 "/usr/share/fonts/MapleMono-TTF/MapleMono-Regular.ttf",
                 &format!("{base}/Amazon-Ember-Regular.ttf"),
                 "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            ])?,
+            symbols: load_font(&[
+                "/mnt/us/koreader/fonts/freefont/FreeSerif.ttf",
+                "/usr/share/fonts/gnu-free/FreeSerif.otf",
+                "/usr/share/fonts/truetype/freefont/FreeSerif.ttf",
+                &format!("{base}/Bookerly-Regular.ttf"),
+                "/usr/share/fonts/noto/NotoSerif-Regular.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
             ])?,
         })
     }
