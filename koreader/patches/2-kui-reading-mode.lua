@@ -59,6 +59,7 @@ local ORDER = {
     kui_notes = {
         "bookmarks",
         "bookmark_search",
+        "kui_tags",
         "----------------------------",
         "highlight_options",
         "exporter",
