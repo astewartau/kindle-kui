@@ -878,6 +878,8 @@ pub struct Prefs {
     pub yearly_goal: u32,
     /// Minutes to read each day
     pub daily_goal: u32,
+    /// The library shelf on show
+    pub shelf: crate::shelves::Shelf,
 }
 
 /// Daily goals the ring steps through on tap, in minutes
@@ -895,6 +897,7 @@ impl Default for Prefs {
             text_size: TextSize::Large,
             yearly_goal: 12,
             daily_goal: 30,
+            shelf: crate::shelves::Shelf::All,
         }
     }
 }
@@ -922,6 +925,7 @@ pub fn load_prefs() -> Prefs {
             ("size", "xl") => p.text_size = TextSize::ExtraLarge,
             ("daily", g) => p.daily_goal = g.parse().unwrap_or(p.daily_goal).clamp(1, 600),
             ("goal", g) => p.yearly_goal = g.parse().unwrap_or(p.yearly_goal).max(1),
+            ("shelf", k) => p.shelf = crate::shelves::Shelf::from_key(k).unwrap_or(p.shelf),
             _ => {}
         }
     }
@@ -943,8 +947,8 @@ pub fn save_prefs(p: &Prefs) {
         TextSize::ExtraLarge => "xl",
     };
     let body = format!(
-        "view={view_s}\nsort={sort_s}\nsleep={sleep_s}\nsize={size_s}\ngoal={}\ndaily={}\n",
-        p.yearly_goal, p.daily_goal
+        "view={view_s}\nsort={sort_s}\nsleep={sleep_s}\nsize={size_s}\ngoal={}\ndaily={}\nshelf={}\n",
+        p.yearly_goal, p.daily_goal, p.shelf.key()
     );
     let tmp = Path::new("/mnt/us/apps/kui/prefs.txt.tmp");
     if fs::write(tmp, body).is_ok() {

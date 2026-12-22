@@ -9,6 +9,7 @@ use crate::*;
 pub enum Item {
     Open,
     Highlights,
+    Want,
     Finish,
     NotStarted,
     About,
@@ -20,6 +21,8 @@ pub struct BookMenu {
     /// The book's place on screen, which the menu sits beside
     pub anchor: Rect,
     pub notes: usize,
+    /// On the Want to read list
+    pub wanted: bool,
     pub confirm_remove: bool,
 }
 
@@ -28,16 +31,21 @@ const HEAD: i32 = 92;
 const ROW: i32 = 86;
 
 impl BookMenu {
-    pub fn new(book: &Book, anchor: Rect) -> Self {
-        Self { book: book.clone(), anchor, notes: notes::book_notes(&book.path).len(), confirm_remove: false }
+    pub fn new(book: &Book, anchor: Rect, want: &[String]) -> Self {
+        let wanted = want.contains(&shelves::key_of(book));
+        Self { book: book.clone(), anchor, notes: notes::book_notes(&book.path).len(), wanted, confirm_remove: false }
     }
 
     fn items(&self) -> Vec<Item> {
         let b = &self.book;
-        let started = b.finished || b.progress_pct.map_or(false, |p| p > 0) || b.recent_rank != usize::MAX;
+        let started = b.finished || shelves::started(b);
         let mut out = vec![Item::Open];
         if self.notes > 0 {
             out.push(Item::Highlights);
+        }
+        // Only books not yet begun go on the list; a listed one can always come off it
+        if self.wanted || !started {
+            out.push(Item::Want);
         }
         out.push(Item::Finish);
         if started {
@@ -73,6 +81,8 @@ impl BookMenu {
         match it {
             Item::Open => "Open".into(),
             Item::Highlights => format!("Highlights  ·  {}", self.notes),
+            Item::Want if self.wanted => "Remove from Want to read".into(),
+            Item::Want => "Want to read".into(),
             Item::Finish if self.book.finished => "Mark as unread".into(),
             Item::Finish => "Mark as finished".into(),
             Item::NotStarted => "Mark as not started".into(),

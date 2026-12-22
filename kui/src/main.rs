@@ -9,6 +9,7 @@ mod menu;
 mod notes;
 mod pages;
 mod stats;
+mod shelves;
 mod sys;
 
 use btsheet::{BtTap, BtUi};
@@ -117,6 +118,7 @@ struct ReadingView<'a> {
     pages: &'a Pages,
     quotes: &'a [Highlight],
     chapter: Option<&'a sys::ChapterLeft>,
+    shelf: &'a shelves::ShelfView,
 }
 
 struct Layout {
@@ -274,7 +276,7 @@ fn compute_layout(
     let ctrl_h = 64;
     let view_grid_btn = Rect::new(MARGIN + CONTENT_W - 102, ctrl_y, 102, ctrl_h);
     let view_list_btn = Rect::new(view_grid_btn.x - 102, ctrl_y, 102, ctrl_h);
-    let sort_btn = Rect::new(view_list_btn.x - 20 - 320, ctrl_y, 320, ctrl_h);
+    let sort_btn = Rect::new(view_list_btn.x - 16 - 200, ctrl_y, 200, ctrl_h);
 
     let quote_header_rect = Rect::new(MARGIN, QUOTE_TOP, CONTENT_W, 44);
     let quote_body_rect = Rect::new(MARGIN, QUOTE_TOP + 44, CONTENT_W, SCREEN_H as i32 - QUOTE_TOP - 56);
@@ -816,37 +818,84 @@ fn caps_width(fonts: &Fonts, text: &str, px: f32) -> i32 {
     Framebuffer::measure_text(&fonts.serif, &text.to_uppercase(), px, px * 0.12)
 }
 
+/// The shelf tabs along the library's head, as (hit area, shelf, label x, name size, count size).
+fn shelf_tabs(fonts: &Fonts, layout: &Layout, sv: &shelves::ShelfView) -> Vec<(Rect, shelves::Shelf, i32, f32, f32)> {
+    let us = layout.text_size.ui_scale();
+    let room = layout.sort_btn.x - 24 - MARGIN;
+    let gap = 30;
+    let width = |k: f32| -> Vec<i32> {
+        shelves::SHELVES
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let font = if *s == sv.shelf { &fonts.serif_bold } else { &fonts.serif };
+                Framebuffer::measure_text(font, s.label(), 26.0 * us * k, 0.0)
+                    + 8
+                    + Framebuffer::measure_text(&fonts.serif, &sv.counts[i].to_string(), 21.0 * us * k, 0.0)
+            })
+            .collect()
+    };
+    // Shrink the type if the four don't fit beside the sort
+    let mut k = 1.0;
+    let mut ws = width(k);
+    let total = |ws: &[i32]| ws.iter().sum::<i32>() + gap * 3;
+    if total(&ws) > room {
+        k = room as f32 / total(&ws) as f32;
+        ws = width(k);
+    }
+    let mut x = MARGIN;
+    let y = layout.sort_btn.y;
+    shelves::SHELVES
+        .iter()
+        .zip(ws)
+        .map(|(s, w)| {
+            let r = Rect::new(x - gap / 2, y, w + gap, layout.sort_btn.h);
+            let at = x;
+            x += w + gap;
+            (r, *s, at, 26.0 * us * k, 21.0 * us * k)
+        })
+        .collect()
+}
+
 fn draw_library(
     fb: &mut Framebuffer,
     fonts: &Fonts,
     layout: &Layout,
-    books: &[Book],
+    sv: &shelves::ShelfView,
     recent: Option<&Book>,
-    total: usize,
     page: usize,
     sort: SortMode,
     view: ViewMode,
 ) {
     fb.fill_rect(lib_rect(layout.has_quote), PAPER);
+    let books = &sv.books[..];
     let ts = layout.text_size;
     let s = ts.scale();
     let us = ts.ui_scale();
 
     let pages = page_count(books.len(), view, layout.has_quote, ts);
-    let header = format!("LIBRARY  ·  {total}");
     let ctrl_base = layout.sort_btn.y + 42;
-    draw_section_head(fb, fonts, &header, MARGIN, ctrl_base, layout.sort_btn.x - 8, 21.0 * us);
 
-    // Sort: "sorted by Recent" with a small caret; tap cycles
+    // Shelves as type, like List | Grid: the one on show bold and underlined, each with its count
+    for (i, (_, shelf, x, px, cpx)) in shelf_tabs(fonts, layout, sv).into_iter().enumerate() {
+        let on = shelf == sv.shelf;
+        let font = if on { &fonts.serif_bold } else { &fonts.serif };
+        let w = Framebuffer::measure_text(font, shelf.label(), px, 0.0);
+        fb.draw_text(font, shelf.label(), x, ctrl_base, px, if on { INK } else { SUBTLE }, 0.0, None);
+        fb.draw_text(&fonts.serif, &sv.counts[i].to_string(), x + w + 8, ctrl_base, cpx, MUTED, 0.0, None);
+        if on {
+            fb.fill_rect(Rect::new(x, ctrl_base + 8, w, 3), INK);
+        }
+    }
+
+    // Sort: "Recent" with a small caret; tap cycles
     let ctrl_px = 26.0 * us;
     let sb = layout.sort_btn;
     let label = sort.label();
     let lw = Framebuffer::measure_text(&fonts.serif_bold, label, ctrl_px, 0.0);
-    let pre = "sorted by ";
-    let pw = Framebuffer::measure_text(&fonts.serif_italic, pre, ctrl_px, 0.0);
-    let sx = sb.x + sb.w - 26 - lw - pw;
-    fb.draw_text(&fonts.serif_italic, pre, sx, ctrl_base, ctrl_px, MUTED, 0.0, None);
-    fb.draw_text(&fonts.serif_bold, label, sx + pw, ctrl_base, ctrl_px, INK, 0.0, None);
+    let sx = sb.x + sb.w - 26 - lw;
+    fb.fill_rect(Rect::new(sx - 22, ctrl_base - 24, 1, 28), HAIRLINE);
+    fb.draw_text(&fonts.serif_bold, label, sx, ctrl_base, ctrl_px, INK, 0.0, None);
     let cx = sb.x + sb.w - 10;
     fb.fill_triangle((cx - 8, ctrl_base - 14), (cx + 8, ctrl_base - 14), (cx, ctrl_base - 5), INK);
 
@@ -864,12 +913,14 @@ fn draw_library(
     fb.fill_rect(Rect::new(layout.view_grid_btn.x, ctrl_base - 24, 1, 28), HAIRLINE);
 
     if books.is_empty() {
-        let msg = if recent.is_some() {
+        let msg = if sv.shelf == shelves::Shelf::All && recent.is_some() {
             "Your current book is above — add more books to build your shelf."
         } else {
-            "No books found in /mnt/us/documents/Books"
+            sv.shelf.empty_note()
         };
-        fb.draw_text(&fonts.serif_italic, msg, MARGIN, ROWS_TOP + 64, 28.0 * us, MUTED, 0.0, Some(CONTENT_W));
+        for (i, line) in wrap_text(&fonts.serif_italic, msg, 28.0 * us, CONTENT_W, 3).iter().enumerate() {
+            fb.draw_text(&fonts.serif_italic, line, MARGIN, ROWS_TOP + 64 + i as i32 * (40.0 * us) as i32, 28.0 * us, MUTED, 0.0, Some(CONTENT_W));
+        }
         return;
     }
 
@@ -1943,11 +1994,10 @@ fn render_all(
     rv: &ReadingView,
 ) {
     fb.clear(PAPER);
-    let total = books.len() + recent.is_some() as usize;
     draw_status_bar(fb, fonts, layout, st, overlay);
     let time_left = recent.filter(|b| !b.is_finished()).and_then(|b| rv.stats.secs_left(b));
     draw_hero_card(fb, fonts, layout, recent, time_left, tonight(recent, rv).as_deref());
-    draw_library(fb, fonts, layout, books, recent, total, page, sort, view);
+    draw_library(fb, fonts, layout, rv.shelf, recent, page, sort, view);
     draw_footer(fb, fonts, layout, quote, quote_pos, books, recent, view);
     match overlay {
         Overlay::None => {}
@@ -2197,6 +2247,8 @@ fn sample_sim_data() -> (SysStatus, NetDetails, Vec<Book>) {
         ("Project Hail Mary", "Andy Weir", Some(82), None, None),
         ("Dune", "Frank Herbert", Some(19), Some("Dune"), Some("1")),
         ("Klara and the Sun", "Kazuo Ishiguro", None, None, None),
+        ("Gideon the Ninth", "Tamsyn Muir", None, Some("The Locked Tomb"), Some("1")),
+        ("Twilight", "Stephenie Meyer", None, Some("Twilight"), Some("1")),
     ];
     let books = sample_books
         .into_iter()
@@ -2209,7 +2261,8 @@ fn sample_sim_data() -> (SysStatus, NetDetails, Vec<Book>) {
             progress_pct: pct,
             series: ser.map(|s| s.to_string()),
             series_index: idx.map(|s| s.to_string()),
-            recent_rank: i,
+            // Books with no progress were never opened
+            recent_rank: if pct.is_some() { i } else { usize::MAX },
             finished: pct == Some(100),
             status_date: (pct == Some(100)).then(|| {
                 let (y, _, _) = stats::civil_from_days(stats::today_local());
@@ -2316,8 +2369,9 @@ fn run_preview(out_dir: &str) {
     let (game, quotes_all) = sample_game(&reading, &books, recent.as_ref(), &quotes);
     let mut pages = Pages::new();
     let chapter = recent.as_ref().map(|b| sys::ChapterLeft { path: b.path.clone(), title: "Part 4".into(), secs: 780 });
+    let all_shelf = shelves::shelve(&books, recent.as_ref(), shelves::Shelf::All, &[], SortMode::Recent);
     let rv = ReadingView {
-        stats: &reading, goal: 12, daily: 30, details: None, menu: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: chapter.as_ref(),
+        stats: &reading, goal: 12, daily: 30, details: None, menu: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: chapter.as_ref(), shelf: &all_shelf,
     };
 
     let l_list = compute_layout(books.len(), 0, ViewMode::List, true, TextSize::Large);
@@ -2370,10 +2424,22 @@ fn run_preview(out_dir: &str) {
     let rv_d = ReadingView { details: Some(&details), ..rv };
     render_all(&mut fb, &fonts, &l_list, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Details, None, Some(quote), qpos, false, &rv_d);
     fb.save_png(&dir.join("12-book-details.png")).expect("save details");
-    let held = menu::BookMenu::new(&books[2], l_list.book_hits[2].0);
+    let held = menu::BookMenu::new(&books[2], l_list.book_hits[2].0, &[]);
     let rv_m = ReadingView { menu: Some(&held), ..rv_d };
     render_all(&mut fb, &fonts, &l_list, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Menu, None, Some(quote), qpos, false, &rv_m);
     fb.save_png(&dir.join("27-book-menu.png")).expect("save menu");
+
+    let want: Vec<String> = books.iter().filter(|b| !shelves::started(b) && !b.is_finished()).skip(1).map(shelves::key_of).collect();
+    for (shelf, name) in [(shelves::Shelf::Want, "28-shelf-want"), (shelves::Shelf::Reading, "29-shelf-reading"), (shelves::Shelf::Read, "30-shelf-read")] {
+        let sv = shelves::shelve(&books, recent.as_ref(), shelf, &want, SortMode::Recent);
+        let l = compute_layout(sv.books.len(), 0, ViewMode::List, true, TextSize::Large);
+        render_all(&mut fb, &fonts, &l, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::None, None, Some(quote), qpos, false, &ReadingView { shelf: &sv, ..rv_d });
+        fb.save_png(&dir.join(format!("{name}.png"))).expect("save shelf");
+    }
+    let unread = books.iter().position(|b| !shelves::started(b) && !b.is_finished() && !want.contains(&shelves::key_of(b))).unwrap_or(0);
+    let held = menu::BookMenu::new(&books[unread], l_list.book_hits[unread.min(l_list.book_hits.len() - 1)].0, &want);
+    render_all(&mut fb, &fonts, &l_list, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Menu, None, Some(quote), qpos, false, &ReadingView { menu: Some(&held), ..rv_d });
+    fb.save_png(&dir.join("31-book-menu-want.png")).expect("save menu");
 
     let all: Vec<&Book> = books.iter().chain(recent.as_ref()).collect();
     pages.draw_card(&all, &reading, &game.paths);
@@ -2382,7 +2448,7 @@ fn run_preview(out_dir: &str) {
     for (page, name) in pages::TILES.into_iter().chain([Page::Finish]).zip(names) {
         pages.open(page);
         let rv_p = ReadingView {
-            stats: &reading, goal: 12, daily: 30, details: None, menu: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: None,
+            stats: &reading, goal: 12, daily: 30, details: None, menu: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: None, shelf: &all_shelf,
         };
         render_all(&mut fb, &fonts, &l_xl, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Page, None, Some(quote), qpos, false, &rv_p);
         fb.save_png(&dir.join(format!("{name}.png"))).expect("save page");
@@ -2396,7 +2462,7 @@ fn run_preview(out_dir: &str) {
         }
         pages.sub = sub;
         let rv_h = ReadingView {
-            stats: &reading, goal: 12, daily: 30, details: None, menu: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: None,
+            stats: &reading, goal: 12, daily: 30, details: None, menu: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: None, shelf: &all_shelf,
         };
         render_all(&mut fb, &fonts, &l_list, &status, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Page, None, Some(quote), qpos, false, &rv_h);
         fb.save_png(&dir.join(format!("{name}.png"))).expect("save highlights");
@@ -2407,12 +2473,12 @@ fn run_preview(out_dir: &str) {
     for (ts, name) in [(TextSize::Large, "13-bluetooth-sheet.png"), (TextSize::ExtraLarge, "14-bluetooth-extra-large.png")] {
         let l = compute_layout(books.len(), 0, ViewMode::List, true, ts);
         let rv_b = ReadingView {
-            stats: &reading, goal: 12, daily: 30, details: None, menu: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: None,
+            stats: &reading, goal: 12, daily: 30, details: None, menu: None, bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: None, shelf: &all_shelf,
         };
         render_all(&mut fb, &fonts, &l, &st_bt, &books, recent.as_ref(), 0, SortMode::Recent, ViewMode::List, Overlay::Bluetooth, None, Some(quote), qpos, false, &rv_b);
         fb.save_png(&dir.join(name)).expect("save bluetooth");
     }
-    println!("Wrote 27 preview PNGs to {out_dir}");
+    println!("Wrote 31 preview PNGs to {out_dir}");
 }
 
 /// The reading pages drawn from this machine's own library and reading log, changing neither.
@@ -2439,7 +2505,9 @@ fn run_preview_live(out_dir: &str) {
     let mut pages = Pages::new();
     pages.draw_card(&all, &reading, &game.paths);
     pages.finish = game.ledger.last().map(|f| f.key.clone());
-    let layout = compute_layout(books.len(), 0, ViewMode::List, !quotes.is_empty(), prefs.text_size);
+    let want = shelves::load_want();
+    let shelf = shelves::shelve(&books, recent.as_ref(), prefs.shelf, &want, prefs.sort);
+    let layout = compute_layout(shelf.books.len(), 0, ViewMode::List, !quotes.is_empty(), prefs.text_size);
     let shots = [(Overlay::None, "home"), (Overlay::Stats, "reading")]
         .map(|(o, n)| (o, Page::Shelf, n.to_string()))
         .into_iter()
@@ -2457,6 +2525,7 @@ fn run_preview_live(out_dir: &str) {
             pages: &pages,
             quotes: &quotes,
             chapter: chapter.as_ref(),
+            shelf: &shelf,
         };
         render_all(&mut fb, &fonts, &layout, &status, &books, recent.as_ref(), 0, prefs.sort, ViewMode::List, overlay, None, quotes.first(), Some((0, quotes.len())), false, &rv);
         fb.save_png(&dir.join(format!("{name}.png"))).expect("save page");
@@ -2483,6 +2552,8 @@ fn run_sim_pipe(frame_path: &str) {
     let mut sleep_wallpapers = false;
     let mut sleep_count: usize = 0;
     let mut text_size = TextSize::Large;
+    let mut shelf = shelves::Shelf::All;
+    let mut want: Vec<String> = books.iter().filter(|b| !shelves::started(b) && !b.is_finished()).take(2).map(shelves::key_of).collect();
     let reading = stats::sample();
     let mut goal: u32 = 12;
     let mut bt = BtUi::new(true);
@@ -2496,11 +2567,17 @@ fn run_sim_pipe(frame_path: &str) {
         () => {
             ReadingView {
                 stats: &reading, goal, daily, details: details.as_ref(), menu: menu.as_ref(), bt: &bt, game: &game, pages: &pages, quotes: &quotes_all, chapter: chapter.as_ref(),
+                shelf: &shelves::shelve(&books, recent.as_ref(), shelf, &want, sort),
             }
         };
     }
+    macro_rules! sim_shelf {
+        () => {
+            shelves::shelve(&books, recent.as_ref(), shelf, &want, sort)
+        };
+    }
     let has_q = !quotes.is_empty();
-    let mut layout = compute_layout(books.len(), page, view, has_q, text_size);
+    let mut layout = compute_layout(sim_shelf!().books.len(), page, view, has_q, text_size);
 
     let emit = |fb: &Framebuffer| {
         let _ = fb.save_png(fpath);
@@ -2517,7 +2594,7 @@ fn run_sim_pipe(frame_path: &str) {
         if parts.is_empty() {
             continue;
         }
-        let n_pages = page_count(books.len(), view, has_q, text_size);
+        let n_pages = page_count(sim_shelf!().books.len(), view, has_q, text_size);
         match parts[0] {
             "QUIT" => break,
             "RECOVERY" => {
@@ -2550,10 +2627,10 @@ fn run_sim_pipe(frame_path: &str) {
                 let hit = if layout.hero_card.contains(x, y) {
                     recent.clone().map(|b| (b, layout.hero_card))
                 } else {
-                    layout.book_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(r, i)| (books[i].clone(), r))
+                    layout.book_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(r, i)| (sim_shelf!().books[i].clone(), r))
                 };
                 if let Some((book, r)) = hit {
-                    let mut m = menu::BookMenu::new(&book, r);
+                    let mut m = menu::BookMenu::new(&book, r, &want);
                     m.notes = sample_notes().len();
                     menu = Some(m);
                     overlay = Overlay::Menu;
@@ -2643,6 +2720,10 @@ fn run_sim_pipe(frame_path: &str) {
                                 overlay = Overlay::Details;
                             }
                             menu::Item::Remove if !menu.as_ref().unwrap().confirm_remove => menu.as_mut().unwrap().confirm_remove = true,
+                            menu::Item::Want => {
+                                shelves::toggle_want(&mut want, &book);
+                                overlay = Overlay::None;
+                            }
                             other => {
                                 println!("MENU {other:?} {}", book.title);
                                 overlay = Overlay::None;
@@ -2727,7 +2808,7 @@ fn run_sim_pipe(frame_path: &str) {
                 } else if overlay == Overlay::Settings {
                     if let Some(&(_, _, sz)) = layout.size_btns.iter().find(|&&(r, _, _)| r.contains(x, y)) {
                         text_size = sz;
-                        page = page.min(page_count(books.len(), view, has_q, text_size).saturating_sub(1));
+                        page = page.min(page_count(sim_shelf!().books.len(), view, has_q, text_size).saturating_sub(1));
                     } else if layout.sleep_cover_btn.contains(x, y) {
                         sleep_wallpapers = false;
                     } else if layout.sleep_wall_btn.contains(x, y) {
@@ -2752,6 +2833,9 @@ fn run_sim_pipe(frame_path: &str) {
                     overlay = Overlay::Settings;
                 } else if layout.light_btn.contains(x, y) {
                     overlay = Overlay::Light;
+                } else if let Some(t) = shelf_tabs(&fonts, &layout, &sim_shelf!()).into_iter().find(|t| t.0.contains(x, y)) {
+                    shelf = t.1;
+                    page = 0;
                 } else if layout.sort_btn.contains(x, y) {
                     sort = sort.next();
                     sys::sort_books(&mut books, sort);
@@ -2779,7 +2863,7 @@ fn run_sim_pipe(frame_path: &str) {
             _ => {}
         }
 
-        layout = compute_layout(books.len(), page, view, has_q, text_size);
+        layout = compute_layout(sim_shelf!().books.len(), page, view, has_q, text_size);
         if asleep {
             sleep_count = sleep_count.wrapping_add(1);
             draw_sleep_cover(&mut fb, &fonts, recent.as_ref(), &status, sleep_wallpapers, sleep_count);
@@ -2914,15 +2998,22 @@ fn main() {
     let mut view = if prefs.grid_view { ViewMode::Grid } else { ViewMode::List };
     let mut sleep_count: usize = 0;
     let (mut books, mut recent) = reload_books(sort);
+    let mut want = shelves::load_want();
     let mut highlights = sys::all_highlights(books.iter().chain(recent.iter()));
     let mut quote_idx = sys::daily_highlight_index(highlights.len());
     let mut page: usize = 0;
+    // The books on the shelf on show, as the library draws them
+    macro_rules! shelved {
+        () => {
+            shelves::shelve(&books, recent.as_ref(), prefs.shelf, &want, sort)
+        };
+    }
     let mut overlay = Overlay::None;
     let mut net_details: Option<NetDetails> = None;
     let mut was_asleep = false;
     let mut sleep_cover_drawn = false;
     let mut status = sys::read_status();
-    let mut layout = compute_layout(books.len(), page, view, !highlights.is_empty(), prefs.text_size);
+    let mut layout = compute_layout(shelved!().books.len(), page, view, !highlights.is_empty(), prefs.text_size);
     let mut last_tap = Instant::now() - Duration::from_secs(1);
     let mut reading = stats::load();
     let mut details: Option<Details> = None;
@@ -2948,6 +3039,7 @@ fn main() {
                 pages: &pages,
                 quotes: &highlights,
                 chapter: chapter.as_ref(),
+                shelf: &shelved!(),
             }
         };
     }
@@ -3048,8 +3140,8 @@ fn main() {
             reading = stats::load();
             details = None;
             let hq = !highlights.is_empty();
-            page = page.min(page_count(books.len(), view, hq, prefs.text_size).saturating_sub(1));
-            layout = compute_layout(books.len(), page, view, hq, prefs.text_size);
+            page = page.min(page_count(shelved!().books.len(), view, hq, prefs.text_size).saturating_sub(1));
+            layout = compute_layout(shelved!().books.len(), page, view, hq, prefs.text_size);
             overlay = Overlay::None;
             let added = refresh_game!();
             celebrate!(added);
@@ -3060,9 +3152,9 @@ fn main() {
     macro_rules! repaint_library {
         () => {{
             let hq = !highlights.is_empty();
-            layout = compute_layout(books.len(), page, view, hq, prefs.text_size);
-            let total = books.len() + recent.is_some() as usize;
-            draw_library(&mut fb, &fonts, &layout, &books, recent.as_ref(), total, page, sort, view);
+            let sv = shelved!();
+            layout = compute_layout(sv.books.len(), page, view, hq, prefs.text_size);
+            draw_library(&mut fb, &fonts, &layout, &sv, recent.as_ref(), page, sort, view);
             if !hq {
                 draw_footer(&mut fb, &fonts, &layout, None, None, &books, recent.as_ref(), view);
             }
@@ -3097,7 +3189,7 @@ fn main() {
             reading = stats::load();
             highlights = sys::all_highlights(books.iter().chain(recent.iter()));
             quote_idx = sys::daily_highlight_index(highlights.len());
-            layout = compute_layout(books.len(), page, view, !highlights.is_empty(), prefs.text_size);
+            layout = compute_layout(shelved!().books.len(), page, view, !highlights.is_empty(), prefs.text_size);
             refresh_game!();
             repaint!(RefreshMode::FullGc16);
         }};
@@ -3213,7 +3305,7 @@ fn main() {
                 if overlay != Overlay::None || y < LIB_TOP || y > lib_bottom(hq) {
                     continue;
                 }
-                if page + 1 < page_count(books.len(), view, hq, prefs.text_size) {
+                if page + 1 < page_count(shelved!().books.len(), view, hq, prefs.text_size) {
                     page += 1;
                     repaint_library!();
                 }
@@ -3365,6 +3457,13 @@ fn main() {
                             details = Some(Details::load(&book));
                             overlay = Overlay::Details;
                         }
+                        menu::Item::Want => {
+                            shelves::toggle_want(&mut want, &book);
+                            let hq = !highlights.is_empty();
+                            let n = shelved!().books.len();
+                            page = page.min(page_count(n, view, hq, prefs.text_size).saturating_sub(1));
+                            layout = compute_layout(n, page, view, hq, prefs.text_size);
+                        }
                         menu::Item::Finish | menu::Item::NotStarted | menu::Item::Remove => {
                             let done = match item {
                                 menu::Item::Finish => sys::set_finished(&book, !book.finished),
@@ -3380,8 +3479,8 @@ fn main() {
                             highlights = sys::all_highlights(books.iter().chain(recent.iter()));
                             quote_idx = sys::daily_highlight_index(highlights.len());
                             let hq = !highlights.is_empty();
-                            page = page.min(page_count(books.len(), view, hq, prefs.text_size).saturating_sub(1));
-                            layout = compute_layout(books.len(), page, view, hq, prefs.text_size);
+                            page = page.min(page_count(shelved!().books.len(), view, hq, prefs.text_size).saturating_sub(1));
+                            layout = compute_layout(shelved!().books.len(), page, view, hq, prefs.text_size);
                             let added = refresh_game!();
                             if item == menu::Item::Finish {
                                 celebrate!(added);
@@ -3429,7 +3528,7 @@ fn main() {
                         }
                         d.confirm_remove = false;
                         let hq = !highlights.is_empty();
-                        layout = compute_layout(books.len(), page, view, hq, prefs.text_size);
+                        layout = compute_layout(shelved!().books.len(), page, view, hq, prefs.text_size);
                         let added = refresh_game!();
                         if celebrate!(added) {
                             details = None;
@@ -3454,8 +3553,8 @@ fn main() {
                         details = None;
                         overlay = Overlay::None;
                         let hq = !highlights.is_empty();
-                        page = page.min(page_count(books.len(), view, hq, prefs.text_size).saturating_sub(1));
-                        layout = compute_layout(books.len(), page, view, hq, prefs.text_size);
+                        page = page.min(page_count(shelved!().books.len(), view, hq, prefs.text_size).saturating_sub(1));
+                        layout = compute_layout(shelved!().books.len(), page, view, hq, prefs.text_size);
                         refresh_game!();
                         repaint!(RefreshMode::FullGc16);
                         continue;
@@ -3708,8 +3807,8 @@ fn main() {
                             prefs.text_size = sz;
                             sys::save_prefs(&prefs);
                             let hq = !highlights.is_empty();
-                            page = page.min(page_count(books.len(), view, hq, prefs.text_size).saturating_sub(1));
-                            layout = compute_layout(books.len(), page, view, hq, prefs.text_size);
+                            page = page.min(page_count(shelved!().books.len(), view, hq, prefs.text_size).saturating_sub(1));
+                            layout = compute_layout(shelved!().books.len(), page, view, hq, prefs.text_size);
                             repaint!(RefreshMode::PartialGl16);
                             prewarm_covers(recent.as_ref(), &books, prefs.text_size);
                         }
@@ -3738,7 +3837,7 @@ fn main() {
                         status = sys::read_status();
                         reading = stats::load();
                         page = 0;
-                        layout = compute_layout(books.len(), page, view, !highlights.is_empty(), prefs.text_size);
+                        layout = compute_layout(shelved!().books.len(), page, view, !highlights.is_empty(), prefs.text_size);
                         overlay = Overlay::None;
                         refresh_game!();
                         repaint!(RefreshMode::FullGc16);
@@ -3839,6 +3938,16 @@ fn main() {
                 }
 
                 // --- Library header: Sort, View Toggle ---
+                if let Some(&(r, shelf, ..)) = shelf_tabs(&fonts, &layout, &shelved!()).iter().find(|t| t.0.contains(x, y)) {
+                    if shelf != prefs.shelf {
+                        flash_tap_feedback(&mut fb, r);
+                        prefs.shelf = shelf;
+                        sys::save_prefs(&prefs);
+                        page = 0;
+                        repaint_library!();
+                    }
+                    continue;
+                }
                 if layout.sort_btn.contains(x, y) {
                     sort = sort.next();
                     prefs.sort = sort;
@@ -3872,7 +3981,7 @@ fn main() {
                     continue;
                 }
                 if layout.next_btn.map_or(false, |r| r.contains(x, y))
-                    && page + 1 < page_count(books.len(), view, !highlights.is_empty(), prefs.text_size)
+                    && page + 1 < page_count(shelved!().books.len(), view, !highlights.is_empty(), prefs.text_size)
                 {
                     page += 1;
                     repaint_library!();
@@ -3905,7 +4014,7 @@ fn main() {
 
                 // --- Library book hit ---
                 if let Some(&(hit, idx)) = layout.book_hits.iter().find(|(hit, _)| hit.contains(x, y)) {
-                    let book_path = books[idx].path.clone();
+                    let book_path = shelved!().books[idx].path.clone();
                     flash_tap_feedback(&mut fb, hit);
                     touch.release_grab();
                     sys::launch_koreader(Some(&book_path));
@@ -3932,11 +4041,11 @@ fn main() {
                 let hit = if layout.hero_card.contains(x, y) {
                     recent.clone().map(|b| (b, layout.hero_card))
                 } else {
-                    layout.book_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(r, i)| (books[i].clone(), r))
+                    layout.book_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(r, i)| (shelved!().books[i].clone(), r))
                 };
                 if let Some((book, r)) = hit {
                     flash_tap_feedback(&mut fb, r);
-                    menu = Some(menu::BookMenu::new(&book, r));
+                    menu = Some(menu::BookMenu::new(&book, r, &want));
                     overlay = Overlay::Menu;
                     repaint!(RefreshMode::PartialGl16);
                 }
